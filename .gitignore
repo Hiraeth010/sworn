@@ -1,0 +1,4 @@
+FlashProve/
+*.proof
+*.gguf
+calibration_set.npy
