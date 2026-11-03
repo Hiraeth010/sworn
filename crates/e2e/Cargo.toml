@@ -11,6 +11,7 @@ proof-registry = { path = "../../programs/proof-registry", features = ["no-entry
 proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
 mock-jupiter = { path = "../../tests/mock-jupiter", features = ["no-entrypoint"] }
 fp-core = { path = "../fp-core" }
+fp-agent = { path = "../fp-agent" }
 anchor-lang = "0.31.1"
 litesvm = "0.6"
 solana-sdk = "2"

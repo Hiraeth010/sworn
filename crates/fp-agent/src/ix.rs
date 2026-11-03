@@ -1,0 +1,155 @@
+//! Instruction builders for both programs.
+
+use anchor_lang::{InstructionData, ToAccountMetas};
+use solana_sdk::{
+    instruction::{AccountMeta, Instruction},
+    pubkey::Pubkey,
+    system_program,
+};
+
+use crate::state::*;
+use proven_vault::state::Vault;
+
+pub fn snapshot(payer: &Pubkey, vault_key: &Pubkey, v: &Vault, price: &Pubkey, index: u64) -> Instruction {
+    Instruction {
+        program_id: VLT,
+        accounts: proven_vault::accounts::Snapshot {
+            payer: *payer,
+            vault: *vault_key,
+            template: v.template,
+            tables: v.tables,
+            model: v.model,
+            price_update: *price,
+            usdc_vault: v.usdc_vault,
+            sol_vault: v.sol_vault,
+            epoch: epoch_pda(vault_key, index),
+            job: job_pda(vault_key, index),
+            registry_program: REG,
+            system_program: system_program::ID,
+        }
+        .to_account_metas(None),
+        data: proven_vault::instruction::Snapshot { index }.data(),
+    }
+}
+
+pub fn settle(vault_key: &Pubkey, v: &Vault, index: u64, tables: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: VLT,
+        accounts: proven_vault::accounts::Settle {
+            vault: *vault_key,
+            epoch: epoch_pda(vault_key, index),
+            job: job_pda(vault_key, index),
+            tables: *tables,
+            model: v.model,
+        }
+        .to_account_metas(None),
+        data: proven_vault::instruction::Settle {}.data(),
+    }
+}
+
+pub fn void_stale(vault_key: &Pubkey, index: u64) -> Instruction {
+    Instruction {
+        program_id: VLT,
+        accounts: proven_vault::accounts::VoidStale { vault: *vault_key, epoch: epoch_pda(vault_key, index) }.to_account_metas(None),
+        data: proven_vault::instruction::VoidStale {}.data(),
+    }
+}
+
+/// `execute` with the swap route's accounts appended as remaining accounts.
+pub fn execute(keeper: &Pubkey, vault_key: &Pubkey, v: &Vault, index: u64, price: &Pubkey, route: Vec<AccountMeta>, route_data: Vec<u8>) -> Instruction {
+    let mut accounts = proven_vault::accounts::Execute {
+        keeper: *keeper,
+        vault: *vault_key,
+        epoch: epoch_pda(vault_key, index),
+        price_update: *price,
+        usdc_vault: v.usdc_vault,
+        sol_vault: v.sol_vault,
+        share_mint: v.share_mint,
+        jupiter_program: proven_vault::JUPITER_V6,
+        token_program: spl_token::ID,
+    }
+    .to_account_metas(None);
+    accounts.extend(route);
+    Instruction { program_id: VLT, accounts, data: proven_vault::instruction::Execute { route_data }.data() }
+}
+
+pub fn attest(authority: &Pubkey, job: &Pubkey, model: &Pubkey, reply: Vec<u32>, proof_sha256: [u8; 32], proof_uri: [u8; 64]) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::Attest {
+            authority: *authority,
+            config: config_pda(),
+            prover: prover_pda(authority),
+            model: *model,
+            job: *job,
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::Attest { reply, proof_sha256, proof_uri }.data(),
+    }
+}
+
+pub fn finalize(job: &Pubkey, prover_authority: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::Finalize { job: *job, prover: prover_pda(prover_authority), prover_authority: *prover_authority }
+            .to_account_metas(None),
+        data: proof_registry::instruction::Finalize {}.data(),
+    }
+}
+
+pub fn expire(job: &Pubkey, fee_payer: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::Expire { job: *job, fee_payer: *fee_payer }.to_account_metas(None),
+        data: proof_registry::instruction::Expire {}.data(),
+    }
+}
+
+pub fn challenge(challenger: &Pubkey, job: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::OpenChallenge {
+            challenger: *challenger,
+            config: config_pda(),
+            job: *job,
+            challenge: challenge_pda(job),
+            system_program: system_program::ID,
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::Challenge {}.data(),
+    }
+}
+
+pub fn vote(member: &Pubkey, job: &Pubkey, prover_authority: &Pubkey, challenger: &Pubkey, fee_payer: &Pubkey, valid: bool) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::Vote {
+            member: *member,
+            config: config_pda(),
+            job: *job,
+            challenge: challenge_pda(job),
+            prover: prover_pda(prover_authority),
+            challenger: *challenger,
+            prover_authority: *prover_authority,
+            fee_payer: *fee_payer,
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::Vote { valid }.data(),
+    }
+}
+
+pub fn timeout_challenge(job: &Pubkey, prover_authority: &Pubkey, challenger: &Pubkey, fee_payer: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::TimeoutChallenge {
+            config: config_pda(),
+            job: *job,
+            challenge: challenge_pda(job),
+            prover: prover_pda(prover_authority),
+            challenger: *challenger,
+            fee_payer: *fee_payer,
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::TimeoutChallenge {}.data(),
+    }
+}

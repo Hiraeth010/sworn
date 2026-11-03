@@ -874,3 +874,121 @@ fn dispute_timeout() {
     h.ok(vec![h.ix_settle(1)], &[&k]);
     assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
 }
+
+// ---------------- the off-chain agent, driven against LiteSVM ----------------
+
+impl fp_agent::Chain for H {
+    fn account(&self, key: &Pubkey) -> Option<Account> {
+        self.svm.get_account(key)
+    }
+    fn now(&self) -> i64 {
+        H::now(self)
+    }
+    fn send(&mut self, ixs: Vec<Instruction>, signers: &[&Keypair]) -> fp_agent::Result<()> {
+        H::send(self, ixs, signers).map(|_| ()).map_err(|(code, logs)| format!("code {code}: {logs:?}"))
+    }
+}
+
+/// Routes through the mock Jupiter: sends exactly `max_in`, returns exactly `min_out`.
+struct MockSwap {
+    pool_usdc: Pubkey,
+    pool_wsol: Pubkey,
+    pool_auth: Keypair,
+}
+
+impl fp_agent::keeper::Executor for MockSwap {
+    fn route(&mut self, _: &dyn fp_agent::Chain, vault_key: &Pubkey, v: &Vault, plan: &fp_core::math::TradePlan) -> fp_agent::Result<(Vec<AccountMeta>, Vec<u8>, Vec<Keypair>)> {
+        let (vin, vout, pin, pout) = match plan.side {
+            fp_core::math::Side::BuySol => (v.usdc_vault, v.sol_vault, self.pool_usdc, self.pool_wsol),
+            fp_core::math::Side::SellSol => (v.sol_vault, v.usdc_vault, self.pool_wsol, self.pool_usdc),
+        };
+        let metas = vec![
+            AccountMeta::new_readonly(*vault_key, false),
+            AccountMeta::new(vin, false),
+            AccountMeta::new(vout, false),
+            AccountMeta::new(pin, false),
+            AccountMeta::new(pout, false),
+            AccountMeta::new_readonly(self.pool_auth.pubkey(), true),
+            AccountMeta::new_readonly(spl_token::ID, false),
+        ];
+        let data = mock_jupiter::instruction::Swap { amount_in: plan.max_in, amount_out: plan.min_out, mode: 0 }.data();
+        Ok((metas, data, vec![self.pool_auth.insecure_clone()]))
+    }
+}
+
+/// A cheating prover: right reply format, but a proof that isn't one.
+struct ForgingProver;
+impl fp_agent::prover::Prover for ForgingProver {
+    fn prove(&mut self, _: &[u32], end: &[u32], _: usize) -> fp_agent::Result<(Vec<u32>, Vec<u8>)> {
+        let mut r = answer_tokens(100);
+        r.push(end[0]);
+        Ok((r, b"trust me".to_vec()))
+    }
+}
+
+fn store_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("fp-agent-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// Honest prover: keeper snapshots, prover attests, the verifier finds nothing to challenge,
+/// keeper finalizes, settles and executes (through the mock swap), all from agent code.
+#[test]
+fn agents_honest_epoch() {
+    use fp_agent::{keeper::Keeper, proof::LocalStore, prover::{MockProver, ProverAgent}, verifier::{MockVerifier, VerifierAgent}, Action};
+    let mut h = setup();
+    let dir = store_dir("honest");
+    let mut keeper = Keeper {
+        key: h.keeper.insecure_clone(),
+        vault: h.vault,
+        price: h.price,
+        executor: Some(Box::new(MockSwap { pool_usdc: h.pool_usdc, pool_wsol: h.pool_wsol, pool_auth: h.pool_auth.insecure_clone() })),
+    };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver { answer: answer_tokens(100) }), store: Box::new(LocalStore::new(&dir)) };
+    let mut verifier = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
+
+    // Before the epoch starts there's nothing to do.
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![]);
+
+    let start = T0 + DAY;
+    h.set_time(start + 5);
+    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Snapshot(1)]);
+    assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
+    assert_eq!(verifier.tick(&mut h).unwrap(), None, "valid proof: no challenge");
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "still inside the challenge window");
+
+    let t = h.now() + 3_601;
+    h.set_time(t);
+    h.set_price(18_742_000_000, 1_000_000, t);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Finalize(1), Action::Settle(1), Action::Execute(1)]);
+    assert_eq!(h.epoch(1).state, epoch_state::EXECUTED);
+    assert_eq!(h.token_balance(&h.usdc_vault), 800 * USDC, "moved 20% of NAV into SOL");
+}
+
+/// Forged proof: the verifier challenges, two committee verifiers vote it down, the keeper settles
+/// the epoch as HOLD.
+#[test]
+fn agents_catch_forged_proof() {
+    use fp_agent::{keeper::Keeper, proof::LocalStore, prover::ProverAgent, verifier::{MockVerifier, VerifierAgent}, Action};
+    let mut h = setup();
+    let dir = store_dir("forged");
+    let mut keeper = Keeper { key: h.keeper.insecure_clone(), vault: h.vault, price: h.price, executor: None };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(ForgingProver), store: Box::new(LocalStore::new(&dir)) };
+    let mut v0 = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
+    let mut v1 = VerifierAgent::new(h.members[1].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), false);
+
+    let start = T0 + DAY;
+    h.set_time(start + 5);
+    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Snapshot(1)]);
+    assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
+    assert_eq!(v0.tick(&mut h).unwrap(), Some(Action::Challenge(1)));
+    assert_eq!(v0.tick(&mut h).unwrap(), Some(Action::Vote(1, false)));
+    assert_eq!(v0.tick(&mut h).unwrap(), None, "one vote each");
+    assert_eq!(v1.tick(&mut h).unwrap(), Some(Action::Vote(1, false)));
+    assert_eq!(h.job(1).status, status::REJECTED);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Settle(1)]);
+    assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
+}

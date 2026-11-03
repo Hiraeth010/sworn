@@ -1,0 +1,26 @@
+[package]
+name = "fp-agent"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Off-chain agent for proof-registry + proven-vault: keeper, prover and verifier roles"
+
+[features]
+default = []
+# The RPC binary. The library (and its LiteSVM tests) don't need solana-client.
+rpc = ["dep:solana-client"]
+
+[[bin]]
+name = "fp-agent"
+required-features = ["rpc"]
+
+[dependencies]
+proof-registry = { path = "../../programs/proof-registry", features = ["no-entrypoint"] }
+proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
+fp-core = { path = "../fp-core" }
+anchor-lang = "0.31.1"
+solana-sdk = "2"
+spl-token = "6"
+bytemuck = "1"
+sha2 = "0.10"
+solana-client = { version = "2", optional = true }
