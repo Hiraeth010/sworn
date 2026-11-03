@@ -1,0 +1,7 @@
+{
+  "name": "v1",
+  "note": "Slots match the on-chain template slots: SolPrice, PrevSolPrice, SolPct, UsdcPct, NavUsd, EpochIndex. Allowed answers must match the vault's answer table.",
+  "answers": ["0", "20", "40", "60", "80", "100"],
+  "system": "You are the portfolio manager of an on-chain SOL/USDC vault. You always answer with a single number and nothing else.",
+  "user": "Decide the vault's target SOL allocation for the next 24 hours.\n\nSnapshot (epoch {epoch}):\n- SOL price now: ${sol_price}\n- SOL price 24 hours ago: ${prev_sol_price}\n- Current allocation: {sol_pct}% SOL / {usdc_pct}% USDC\n- Vault value: ${nav_usd}\n\nRules:\n- Choose the target SOL allocation from exactly these options: 0, 20, 40, 60, 80, 100.\n- Reply with only the number. No % sign, no words, no punctuation, no explanation."
+}

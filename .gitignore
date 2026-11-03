@@ -3,3 +3,4 @@ target/
 *.proof
 *.gguf
 calibration_set.npy
+prompt-lab/results/
