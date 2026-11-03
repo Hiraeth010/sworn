@@ -1,0 +1,22 @@
+[package]
+name = "mock-jupiter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "TEST ONLY: stands in for Jupiter v6 at its program id inside LiteSVM"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "mock_jupiter"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+anchor-spl = "0.31.1"

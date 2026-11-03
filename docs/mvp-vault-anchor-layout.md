@@ -1,5 +1,12 @@
 # MVP — provable AI vault on Solana (Anchor layout sketch)
 
+> **Update (scaffolded):** the code splits this into two programs. `proof-registry` holds Model,
+> Prover, Job (prompt + reply + request hash), Challenge, and committee votes. `proven-vault` holds
+> Vault, Template, Tables, and Epoch, and posts each epoch's prompt to the registry by CPI. Other
+> apps can then reuse the registry and its provers. Changes from the sketch below: snapshots are
+> allowed only for the *current* epoch (stops grinding across skipped epochs), and the share-mint
+> authority is a separate PDA from the vault PDA that signs swaps.
+
 Scope: **one Anchor program**, one SOL/USDC vault, one bonded prover (us, on a rented H100), one
 decision per day, a small verifier committee settling disputes. No proof is verified on-chain. The
 program pins *what* must be proved and settles disagreements about it.

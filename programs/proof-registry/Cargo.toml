@@ -1,0 +1,22 @@
+[package]
+name = "proof-registry"
+version = "0.1.0"
+edition = "2021"
+description = "Layer 1: model registry, prover bonds, jobs, attestations, challenges and committee votes for FlashProve-proven inference"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "proof_registry"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+fp-core = { path = "../../crates/fp-core" }

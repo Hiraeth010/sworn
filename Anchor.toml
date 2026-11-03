@@ -1,0 +1,24 @@
+[toolchain]
+anchor_version = "0.31.1"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+proof_registry = "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4"
+proven_vault = "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR"
+
+[programs.devnet]
+proof_registry = "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4"
+proven_vault = "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR"
+
+[registry]
+url = "https://api.apr.dev"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test -p fp-core && python -I tests/request_matches_spool.py && cargo test -p fp-e2e -- --test-threads 1"

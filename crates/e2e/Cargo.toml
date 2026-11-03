@@ -1,0 +1,20 @@
+[package]
+name = "fp-e2e"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "End-to-end tests: both programs + a mock Jupiter in LiteSVM"
+
+# Programs are linked with no-entrypoint so their entrypoint/heap symbols stay out of the host binary.
+[dependencies]
+proof-registry = { path = "../../programs/proof-registry", features = ["no-entrypoint"] }
+proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
+mock-jupiter = { path = "../../tests/mock-jupiter", features = ["no-entrypoint"] }
+fp-core = { path = "../fp-core" }
+anchor-lang = "0.31.1"
+litesvm = "0.6"
+solana-sdk = "2"
+spl-token = "6"
+spl-associated-token-account = "6"
+sha2 = "0.10"
+bytemuck = "1"

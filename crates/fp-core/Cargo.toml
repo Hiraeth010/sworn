@@ -1,0 +1,9 @@
+[package]
+name = "fp-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure logic shared by proof-registry and proven-vault: FlashProve request files, prompt rendering, answer parsing, vault math"
+
+[dependencies]
+
+[dev-dependencies]
