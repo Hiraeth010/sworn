@@ -41,6 +41,7 @@ const COMMITMENT: &str = "c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded32
 const DOT: u32 = 13;
 const SOL: u64 = 1_000_000_000;
 const USDC: u64 = 1_000_000;
+const FEE: u64 = 10_000_000; // 0.01 SOL prover fee per epoch
 
 // ---------------- harness ----------------
 
@@ -102,6 +103,7 @@ struct H {
     model: Pubkey,
     vault: Pubkey,
     share_mint: Pubkey,
+    dead_shares: Pubkey,
     usdc_vault: Pubkey,
     sol_vault: Pubkey,
     template: Pubkey,
@@ -245,7 +247,7 @@ impl H {
     fn ix_finalize(&self, index: u64) -> Instruction {
         Instruction {
             program_id: REG,
-            accounts: proof_registry::accounts::Finalize { job: self.job_pda(index), prover: self.prover_pda(&self.prover.pubkey()) }
+            accounts: proof_registry::accounts::Finalize { job: self.job_pda(index), prover: self.prover_pda(&self.prover.pubkey()), prover_authority: self.prover.pubkey() }
                 .to_account_metas(None),
             data: proof_registry::instruction::Finalize {}.data(),
         }
@@ -272,6 +274,7 @@ impl H {
             accounts: proven_vault::accounts::Deposit {
                 user: self.user.pubkey(),
                 vault: self.vault,
+                dead_shares: self.dead_shares,
                 price_update: self.price,
                 usdc_vault: self.usdc_vault,
                 sol_vault: self.sol_vault,
@@ -375,6 +378,7 @@ fn setup_with(tpl: Vec<u32>) -> H {
         model: Pubkey::default(),
         vault: Pubkey::default(),
         share_mint: Pubkey::default(),
+        dead_shares: Pubkey::default(),
         usdc_vault: Pubkey::default(),
         sol_vault: Pubkey::default(),
         template: Pubkey::default(),
@@ -398,7 +402,7 @@ fn setup_with(tpl: Vec<u32>) -> H {
             program_id: REG,
             accounts: proof_registry::accounts::InitConfig { admin: admin.pubkey(), config, system_program: system_program::ID }.to_account_metas(None),
             data: proof_registry::instruction::InitConfig {
-                p: proof_registry::ConfigParams { challenge_secs: 3_600, unbond_secs: DAY as u32, min_bond: SOL, challenge_bond: SOL / 2, slash_bps: 5_000 },
+                p: proof_registry::ConfigParams { challenge_secs: 3_600, unbond_secs: DAY as u32, min_bond: SOL, challenge_bond: SOL / 2, slash_bps: 5_000, dispute_secs: 7_200 },
             }
             .data(),
         }],
@@ -459,6 +463,7 @@ fn setup_with(tpl: Vec<u32>) -> H {
     let vault_id = 1u64;
     h.vault = pda(&[b"vault", admin.pubkey().as_ref(), &vault_id.to_le_bytes()], &VLT);
     h.share_mint = pda(&[b"shares", h.vault.as_ref()], &VLT);
+    h.dead_shares = pda(&[b"dead", h.vault.as_ref()], &VLT);
     h.usdc_vault = pda(&[b"usdc", h.vault.as_ref()], &VLT);
     h.sol_vault = pda(&[b"wsol", h.vault.as_ref()], &VLT);
     h.ok(
@@ -472,6 +477,8 @@ fn setup_with(tpl: Vec<u32>) -> H {
                 wsol_mint: spl_token::native_mint::ID,
                 mint_auth: pda(&[b"mint_auth", h.vault.as_ref()], &VLT),
                 share_mint: h.share_mint,
+                dead_auth: pda(&[b"dead_auth", h.vault.as_ref()], &VLT),
+                dead_shares: h.dead_shares,
                 usdc_vault: h.usdc_vault,
                 sol_vault: h.sol_vault,
                 token_program: spl_token::ID,
@@ -495,6 +502,8 @@ fn setup_with(tpl: Vec<u32>) -> H {
                     max_conf_bps: 100,
                     price_step_cents: 50,
                     min_trade_micro: USDC,
+                    job_fee_lamports: FEE,
+                    min_first_deposit: 10 * USDC,
                 },
             }
             .data(),
@@ -547,8 +556,11 @@ fn setup_with(tpl: Vec<u32>) -> H {
     let now = h.now();
     h.set_price(18_742_000_000, 1_000_000, now);
     let u = h.user.insecure_clone();
+    h.fails_with(vec![h.ix_deposit(5 * USDC)], &[&u], vault_err(proven_vault::VaultError::FirstDepositTooSmall));
     h.ok(vec![h.ix_deposit(1_000 * USDC)], &[&u]);
-    assert_eq!(h.token_balance(&h.user_shares), 1_000 * USDC);
+    // First deposit: 1 share-unit per USDC unit, DEAD_SHARES of it locked forever.
+    assert_eq!(h.token_balance(&h.user_shares), 1_000 * USDC - proven_vault::state::DEAD_SHARES);
+    assert_eq!(h.token_balance(&h.dead_shares), proven_vault::state::DEAD_SHARES);
 
     // --- pool for the mock swap ---
     let pool = h.pool_auth.pubkey();
@@ -610,7 +622,10 @@ fn full_epoch() {
     // Window passes with no challenge → final → settle to 100% SOL.
     let t = h.now();
     h.set_time(t + 3_601);
+    let prover_before = h.svm.get_balance(&p.pubkey()).unwrap();
     h.ok(vec![h.ix_finalize(1)], &[&k]);
+    assert_eq!(h.svm.get_balance(&p.pubkey()).unwrap() - prover_before, FEE, "prover is paid the escrowed fee");
+    assert_eq!(h.job(1).fee_lamports, 0);
     h.ok(vec![h.ix_settle(1)], &[&k]);
     let e = h.epoch(1);
     assert_eq!((e.state, e.target_sol_pct), (epoch_state::SETTLED, 100));
@@ -725,6 +740,8 @@ fn guards_and_dispute() {
             challenge,
             prover: h.prover_pda(&h.prover.pubkey()),
             challenger: h.challenger.pubkey(),
+            prover_authority: h.prover.pubkey(),
+            fee_payer: h.keeper.pubkey(),
         }
         .to_account_metas(None),
         data: proof_registry::instruction::Vote { valid }.data(),
@@ -743,6 +760,7 @@ fn guards_and_dispute() {
     h.fails_with(vec![h.ix_settle(1)], &[&k], vault_err(proven_vault::VaultError::JobNotDone));
 
     // Second "invalid" vote reaches the threshold: rejected, prover slashed 50% to the challenger.
+    let keeper_before = h.svm.get_balance(&k.pubkey()).unwrap(); // keeper paid the fee at snapshot
     h.ok(vec![vote(&h, &m1, false)], &[&m1]);
     assert_eq!(h.job(1).status, status::REJECTED);
     let ps = h.prover_state(&p.pubkey());
@@ -750,6 +768,7 @@ fn guards_and_dispute() {
     assert_eq!(ps.open_jobs, 0);
     let gained = h.svm.get_balance(&ch.pubkey()).unwrap() - ch_before;
     assert_eq!(gained, bond_before / 2 + SOL / 2, "challenger gets the slash plus their bond back");
+    assert_eq!(h.svm.get_balance(&k.pubkey()).unwrap() - keeper_before, FEE, "fee refunded to whoever paid it");
 
     // The vault holds (voids the epoch), and deposits reopen.
     h.ok(vec![h.ix_settle(1)], &[&k]);
@@ -798,4 +817,60 @@ fn near_full_window() {
     let want: [u8; 32] = Sha256::digest(fp_core::request_bytes(&prompt, &reply, &[EOT]).unwrap()).into();
     assert_eq!(h.job(1).request_hash, want);
     println!("near-full window: prompt {} tokens, compute units: snapshot {cu_snapshot}, attest {cu_attest}", job.prompt_len);
+}
+
+/// A challenge the committee never settles can be voided after `dispute_secs`: nobody is slashed,
+/// the challenger's bond and the fee come back, the prover's bond is unlocked, the vault holds.
+#[test]
+fn dispute_timeout() {
+    let mut h = setup();
+    snapshot_epoch1(&mut h);
+    let mut reply = answer_tokens(100);
+    reply.push(EOT);
+    let p = h.prover.insecure_clone();
+    h.ok(vec![h.ix_attest(&p.pubkey(), 1, reply)], &[&p]);
+
+    let ch = h.challenger.insecure_clone();
+    let job = h.job_pda(1);
+    let challenge = pda(&[b"challenge", job.as_ref()], &REG);
+    let config = pda(&[b"config"], &REG);
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::OpenChallenge { challenger: ch.pubkey(), config, job, challenge, system_program: system_program::ID }
+                .to_account_metas(None),
+            data: proof_registry::instruction::Challenge {}.data(),
+        }],
+        &[&ch],
+    );
+    let timeout = |h: &H| Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::TimeoutChallenge {
+            config,
+            job,
+            challenge,
+            prover: h.prover_pda(&h.prover.pubkey()),
+            challenger: h.challenger.pubkey(),
+            fee_payer: h.keeper.pubkey(),
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::TimeoutChallenge {}.data(),
+    };
+    let outsider = h.other_prover.insecure_clone();
+    h.fails_with(vec![timeout(&h)], &[&outsider], reg_err(proof_registry::RegistryError::TooEarly));
+
+    let t = h.now();
+    h.set_time(t + 7_200);
+    let (ch0, k0) = (h.svm.get_balance(&ch.pubkey()).unwrap(), h.svm.get_balance(&h.keeper.pubkey()).unwrap());
+    let bond0 = h.prover_state(&p.pubkey()).bond;
+    h.ok(vec![timeout(&h)], &[&outsider]);
+    assert_eq!(h.job(1).status, status::VOIDED);
+    assert_eq!(h.svm.get_balance(&ch.pubkey()).unwrap() - ch0, SOL / 2, "challenger bond back");
+    assert_eq!(h.svm.get_balance(&h.keeper.pubkey()).unwrap() - k0, FEE, "fee back");
+    let ps = h.prover_state(&p.pubkey());
+    assert_eq!((ps.bond, ps.open_jobs), (bond0, 0), "no slash, job released");
+
+    let k = h.keeper.insecure_clone();
+    h.ok(vec![h.ix_settle(1)], &[&k]);
+    assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
 }

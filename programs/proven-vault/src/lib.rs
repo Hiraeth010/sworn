@@ -35,6 +35,7 @@ pub mod proven_vault {
         require!(p.max_move_bps <= 10_000 && p.max_slippage_bps <= 1_000 && p.max_conf_bps <= 1_000, VaultError::BadParams);
         require!(p.price_step_cents >= 1 && p.attest_secs >= 60 && p.execute_secs >= 60, VaultError::BadParams);
         require!(p.snapshot_window_secs >= 5 && p.snapshot_window_secs < p.epoch_secs, VaultError::BadParams);
+        require!(p.min_first_deposit > DEAD_SHARES, VaultError::BadParams);
         let v = &mut ctx.accounts.vault;
         v.admin = ctx.accounts.admin.key();
         v.vault_id = vault_id;
@@ -57,6 +58,9 @@ pub mod proven_vault {
         v.max_conf_bps = p.max_conf_bps;
         v.price_step_cents = p.price_step_cents;
         v.min_trade_micro = p.min_trade_micro;
+        v.job_fee_lamports = p.job_fee_lamports;
+        v.min_first_deposit = p.min_first_deposit;
+        v.dead_shares = ctx.accounts.dead_shares.key();
         v.next_epoch = 1;
         v.bump = ctx.bumps.vault;
         v.mint_auth_bump = ctx.bumps.mint_auth;
@@ -177,8 +181,16 @@ pub mod proven_vault {
         require!(v.template != Pubkey::default(), VaultError::NotFrozen);
         let price = fresh_price(&ctx.accounts.price_update, v)?;
         let nav = math::nav_micro(ctx.accounts.usdc_vault.amount, ctx.accounts.sol_vault.amount, price);
-        let shares = math::shares_for_deposit(amount, ctx.accounts.share_mint.supply, nav).ok_or(VaultError::Math)?;
-        require!(shares > 0, VaultError::ZeroAmount);
+        let supply = ctx.accounts.share_mint.supply;
+        let shares = math::shares_for_deposit(amount, supply, nav).ok_or(VaultError::Math)?;
+        // First deposit: a minimum size, and DEAD_SHARES of it locked forever.
+        let (user_shares, dead) = if supply == 0 {
+            require!(amount >= v.min_first_deposit, VaultError::FirstDepositTooSmall);
+            (shares - DEAD_SHARES, DEAD_SHARES)
+        } else {
+            (shares, 0)
+        };
+        require!(user_shares > 0, VaultError::ZeroAmount);
 
         token::transfer(
             CpiContext::new(
@@ -193,18 +205,19 @@ pub mod proven_vault {
         )?;
         let vk = v.key();
         let seeds: &[&[u8]] = &[b"mint_auth", vk.as_ref(), &[v.mint_auth_bump]];
-        token::mint_to(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.to_account_info(),
-                MintTo {
-                    mint: ctx.accounts.share_mint.to_account_info(),
-                    to: ctx.accounts.user_shares.to_account_info(),
-                    authority: ctx.accounts.mint_auth.to_account_info(),
-                },
-                &[seeds],
-            ),
-            shares,
-        )?;
+        for (to, amt) in [(ctx.accounts.user_shares.to_account_info(), user_shares), (ctx.accounts.dead_shares.to_account_info(), dead)] {
+            if amt == 0 {
+                continue;
+            }
+            token::mint_to(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.to_account_info(),
+                    MintTo { mint: ctx.accounts.share_mint.to_account_info(), to, authority: ctx.accounts.mint_auth.to_account_info() },
+                    &[seeds],
+                ),
+                amt,
+            )?;
+        }
         Ok(())
     }
 
@@ -313,6 +326,7 @@ pub mod proven_vault {
             max_reply,
             v.attest_secs,
             v.prover,
+            v.job_fee_lamports,
         )?;
 
         let e = &mut ctx.accounts.epoch;
@@ -355,7 +369,9 @@ pub mod proven_vault {
                 let tb = ctx.accounts.tables.load()?;
                 answer::parse_reply(j.reply(), &ctx.accounts.model.end_tokens, &tb.answer_specs())
             }
-            proof_registry::status::REJECTED | proof_registry::status::EXPIRED => answer::Action::Hold,
+            proof_registry::status::REJECTED | proof_registry::status::EXPIRED | proof_registry::status::VOIDED => {
+                answer::Action::Hold
+            }
             _ => return err!(VaultError::JobNotDone),
         };
         let v = &mut ctx.accounts.vault;
@@ -501,6 +517,11 @@ pub struct InitVault<'info> {
     pub mint_auth: UncheckedAccount<'info>,
     #[account(init, payer = admin, seeds = [b"shares", vault.key().as_ref()], bump, mint::decimals = 6, mint::authority = mint_auth)]
     pub share_mint: Box<Account<'info, Mint>>,
+    /// CHECK: PDA that owns the dead-shares account. No instruction ever signs for it.
+    #[account(seeds = [b"dead_auth", vault.key().as_ref()], bump)]
+    pub dead_auth: UncheckedAccount<'info>,
+    #[account(init, payer = admin, seeds = [b"dead", vault.key().as_ref()], bump, token::mint = share_mint, token::authority = dead_auth)]
+    pub dead_shares: Box<Account<'info, TokenAccount>>,
     #[account(init, payer = admin, seeds = [b"usdc", vault.key().as_ref()], bump, token::mint = usdc_mint, token::authority = vault)]
     pub usdc_vault: Box<Account<'info, TokenAccount>>,
     #[account(init, payer = admin, seeds = [b"wsol", vault.key().as_ref()], bump, token::mint = wsol_mint, token::authority = vault)]
@@ -544,8 +565,10 @@ pub struct ApplyTemplate<'info> {
 #[derive(Accounts)]
 pub struct Deposit<'info> {
     pub user: Signer<'info>,
-    #[account(has_one = usdc_vault, has_one = sol_vault, has_one = share_mint)]
+    #[account(has_one = usdc_vault, has_one = sol_vault, has_one = share_mint, has_one = dead_shares)]
     pub vault: Box<Account<'info, Vault>>,
+    #[account(mut)]
+    pub dead_shares: Box<Account<'info, TokenAccount>>,
     /// CHECK: Pyth PriceUpdateV2, parsed and checked in pyth::read_price.
     pub price_update: UncheckedAccount<'info>,
     #[account(mut)]
@@ -741,4 +764,6 @@ pub enum VaultError {
     ZeroAmount,
     #[msg("math error")]
     Math,
+    #[msg("first deposit below the minimum")]
+    FirstDepositTooSmall,
 }

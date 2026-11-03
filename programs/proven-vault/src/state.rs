@@ -52,6 +52,11 @@ pub struct Vault {
     pub max_conf_bps: u16,
     pub price_step_cents: u32,
     pub min_trade_micro: u64,
+    /// Prover fee per epoch, escrowed in the registry job (paid by whoever calls `snapshot`).
+    pub job_fee_lamports: u64,
+    pub min_first_deposit: u64,
+    /// Share token account owned by a PDA that never signs: holds the permanently locked shares.
+    pub dead_shares: Pubkey,
 
     pub epoch_open: bool,
     pub open_epoch: u64,
@@ -148,7 +153,13 @@ pub struct VaultParams {
     pub max_conf_bps: u16,
     pub price_step_cents: u32,
     pub min_trade_micro: u64,
+    pub job_fee_lamports: u64,
+    pub min_first_deposit: u64,
 }
+
+/// Shares minted to the dead account on the first deposit and never withdrawable. This makes the
+/// classic "first depositor inflates the share price by donating" attack cost ~1e6× what it steals.
+pub const DEAD_SHARES: u64 = 1_000_000;
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
 pub struct AnswerArg {

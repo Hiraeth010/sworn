@@ -27,6 +27,8 @@ pub mod status {
     pub const FINAL: u8 = 3;
     pub const REJECTED: u8 = 4;
     pub const EXPIRED: u8 = 5;
+    /// The committee didn't settle a challenge in time. No slash; bond and fee are refunded.
+    pub const VOIDED: u8 = 6;
 }
 
 /// Acceptance policy pinned by a model. Only exact match is accepted in the MVP.
@@ -45,6 +47,7 @@ pub mod proof_registry {
         c.challenge_bond = p.challenge_bond;
         c.slash_bps = p.slash_bps;
         c.unbond_secs = p.unbond_secs;
+        c.dispute_secs = p.dispute_secs;
         c.committee = [Pubkey::default(); MAX_COMMITTEE];
         c.bump = ctx.bumps.config;
         Ok(())
@@ -126,7 +129,9 @@ pub mod proof_registry {
     }
 
     /// Post a job. `requester` signs (a wallet, or a program PDA through CPI) and owns the result.
-    /// `assigned_prover` = default means any bonded prover may attest.
+    /// `assigned_prover` = default means any bonded prover may attest. `fee_lamports` is escrowed
+    /// in the job from `payer`: paid to the prover when the job is final, refunded to `payer` when
+    /// it is rejected, expired or voided.
     pub fn post_job(
         ctx: Context<PostJob>,
         job_id: u64,
@@ -134,6 +139,7 @@ pub mod proof_registry {
         max_reply: u16,
         attest_secs: u32,
         assigned_prover: Pubkey,
+        fee_lamports: u64,
     ) -> Result<()> {
         require!(ctx.accounts.model.active, RegistryError::ModelInactive);
         require!(!prompt.is_empty(), RegistryError::BadPrompt);
@@ -152,7 +158,13 @@ pub mod proof_registry {
         j.status = status::POSTED;
         j.bump = ctx.bumps.job;
         j.prompt[..prompt.len()].copy_from_slice(&prompt);
-        emit!(JobPosted { job: ctx.accounts.job.key(), requester: j.requester, model: j.model, job_id });
+        j.fee_payer = ctx.accounts.payer.key();
+        j.fee_lamports = fee_lamports;
+        let requester = j.requester;
+        let model = j.model;
+        drop(j);
+        move_in(&ctx.accounts.payer, &ctx.accounts.job.to_account_info(), &ctx.accounts.system_program, fee_lamports)?;
+        emit!(JobPosted { job: ctx.accounts.job.key(), requester, model, job_id, fee_lamports });
         Ok(())
     }
 
@@ -204,6 +216,7 @@ pub mod proof_registry {
         ch.job = ctx.accounts.job.key();
         ch.challenger = ctx.accounts.challenger.key();
         ch.bond = bond;
+        ch.opened_ts = now;
         ch.bump = ctx.bumps.challenge;
         move_in(&ctx.accounts.challenger, &ctx.accounts.challenge.to_account_info(), &ctx.accounts.system_program, bond)?;
         emit!(Challenged { job: ctx.accounts.job.key(), challenger: ctx.accounts.challenger.key() });
@@ -225,14 +238,17 @@ pub mod proof_registry {
         ch.voted |= 1 << idx;
         if valid { ch.votes_valid += 1 } else { ch.votes_invalid += 1 }
 
+        let job_ai = ctx.accounts.job.to_account_info();
         let mut j = ctx.accounts.job.load_mut()?;
         require!(j.status == status::CHALLENGED, RegistryError::WrongStatus);
         require!(ctx.accounts.prover.authority == j.prover, RegistryError::WrongProver);
         require_keys_eq!(ctx.accounts.challenger.key(), ch.challenger, RegistryError::WrongChallenger);
+        require_keys_eq!(ctx.accounts.prover_authority.key(), j.prover, RegistryError::WrongPayee);
+        require_keys_eq!(ctx.accounts.fee_payer.key(), j.fee_payer, RegistryError::WrongPayee);
 
         let prover = &mut ctx.accounts.prover;
         if ch.votes_valid >= cfg.threshold {
-            // Honest proof: the challenger's bond goes to the prover's bond.
+            // Honest proof: the challenger's bond goes to the prover's bond, the fee to the prover.
             ch.resolved = true;
             j.status = status::FINAL;
             prover.open_jobs -= 1;
@@ -240,9 +256,10 @@ pub mod proof_registry {
             let b = ch.bond;
             move_out(&ch.to_account_info(), &prover.to_account_info(), b)?;
             prover.bond = prover.bond.saturating_add(b);
+            release_fee(&job_ai, &ctx.accounts.prover_authority, &mut j)?;
             emit!(Resolved { job: ctx.accounts.job.key(), valid: true });
         } else if ch.votes_invalid >= cfg.threshold {
-            // Bad proof: slash the prover to the challenger, return the challenger's bond.
+            // Bad proof: slash the prover to the challenger, return the challenger's bond, refund the fee.
             ch.resolved = true;
             j.status = status::REJECTED;
             prover.open_jobs -= 1;
@@ -252,32 +269,63 @@ pub mod proof_registry {
             move_out(&prover.to_account_info(), &ctx.accounts.challenger, slash)?;
             let b = ch.bond;
             move_out(&ch.to_account_info(), &ctx.accounts.challenger, b)?;
+            release_fee(&job_ai, &ctx.accounts.fee_payer, &mut j)?;
             emit!(Resolved { job: ctx.accounts.job.key(), valid: false });
         }
         Ok(())
     }
 
-    /// After an unchallenged window, the attestation is final.
+    /// The committee didn't reach a verdict within `dispute_secs` of the challenge. Nobody is
+    /// slashed: the challenger's bond and the fee are refunded, the prover's job is released, and
+    /// the job is VOIDED (a vault treats it as HOLD). Permissionless.
+    pub fn timeout_challenge(ctx: Context<TimeoutChallenge>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let ch = &mut ctx.accounts.challenge;
+        require!(!ch.resolved, RegistryError::WrongStatus);
+        require!(now >= ch.opened_ts + ctx.accounts.config.dispute_secs as i64, RegistryError::TooEarly);
+        require_keys_eq!(ctx.accounts.challenger.key(), ch.challenger, RegistryError::WrongChallenger);
+        let job_ai = ctx.accounts.job.to_account_info();
+        let mut j = ctx.accounts.job.load_mut()?;
+        require!(j.status == status::CHALLENGED, RegistryError::WrongStatus);
+        require!(ctx.accounts.prover.authority == j.prover, RegistryError::WrongProver);
+        require_keys_eq!(ctx.accounts.fee_payer.key(), j.fee_payer, RegistryError::WrongPayee);
+        ch.resolved = true;
+        j.status = status::VOIDED;
+        ctx.accounts.prover.open_jobs -= 1;
+        let b = ch.bond;
+        move_out(&ch.to_account_info(), &ctx.accounts.challenger, b)?;
+        release_fee(&job_ai, &ctx.accounts.fee_payer, &mut j)?;
+        emit!(DisputeTimedOut { job: ctx.accounts.job.key() });
+        Ok(())
+    }
+
+    /// After an unchallenged window, the attestation is final and the prover is paid.
     pub fn finalize(ctx: Context<Finalize>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
+        let job_ai = ctx.accounts.job.to_account_info();
         let mut j = ctx.accounts.job.load_mut()?;
         require!(j.status == status::ATTESTED, RegistryError::WrongStatus);
         require!(now >= j.challenge_end, RegistryError::TooEarly);
         require!(ctx.accounts.prover.authority == j.prover, RegistryError::WrongProver);
+        require_keys_eq!(ctx.accounts.prover_authority.key(), j.prover, RegistryError::WrongPayee);
         j.status = status::FINAL;
+        release_fee(&job_ai, &ctx.accounts.prover_authority, &mut j)?;
         let p = &mut ctx.accounts.prover;
         p.open_jobs -= 1;
         p.jobs_done += 1;
         Ok(())
     }
 
-    /// No attestation by the deadline. TODO: penalise an assigned prover.
+    /// No attestation by the deadline: the fee goes back. TODO: penalise an assigned prover.
     pub fn expire(ctx: Context<Expire>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
+        let job_ai = ctx.accounts.job.to_account_info();
         let mut j = ctx.accounts.job.load_mut()?;
         require!(j.status == status::POSTED, RegistryError::WrongStatus);
         require!(now > j.attest_deadline, RegistryError::TooEarly);
+        require_keys_eq!(ctx.accounts.fee_payer.key(), j.fee_payer, RegistryError::WrongPayee);
         j.status = status::EXPIRED;
+        release_fee(&job_ai, &ctx.accounts.fee_payer, &mut j)?;
         Ok(())
     }
 }
@@ -304,6 +352,13 @@ fn move_out(from: &AccountInfo, to: &AccountInfo, amount: u64) -> Result<()> {
     Ok(())
 }
 
+/// Pay out a job's escrowed fee (once) and zero it.
+fn release_fee(job: &AccountInfo, to: &AccountInfo, j: &mut Job) -> Result<()> {
+    let fee = j.fee_lamports;
+    j.fee_lamports = 0;
+    move_out(job, to, fee)
+}
+
 // ---------- state ----------
 
 #[account]
@@ -315,6 +370,8 @@ pub struct Config {
     pub threshold: u8,
     pub challenge_secs: u32,
     pub unbond_secs: u32,
+    /// How long the committee has to settle a challenge before anyone can void it.
+    pub dispute_secs: u32,
     pub min_bond: u64,
     pub challenge_bond: u64,
     pub slash_bps: u16,
@@ -364,10 +421,14 @@ pub struct Job {
     /// Prover authority that attested.
     pub prover: Pubkey,
     pub assigned_prover: Pubkey,
+    /// Who escrowed the fee, and gets it back if the job doesn't finish.
+    pub fee_payer: Pubkey,
     pub request_hash: [u8; 32],
     pub proof_sha256: [u8; 32],
     pub proof_uri: [u8; 64],
     pub job_id: u64,
+    /// Escrowed in this account's lamports until released.
+    pub fee_lamports: u64,
     pub created_ts: i64,
     pub attest_deadline: i64,
     pub attested_ts: i64,
@@ -393,6 +454,7 @@ pub struct Challenge {
     pub job: Pubkey,
     pub challenger: Pubkey,
     pub bond: u64,
+    pub opened_ts: i64,
     pub votes_valid: u8,
     pub votes_invalid: u8,
     pub voted: u8,
@@ -404,6 +466,7 @@ pub struct Challenge {
 pub struct ConfigParams {
     pub challenge_secs: u32,
     pub unbond_secs: u32,
+    pub dispute_secs: u32,
     pub min_bond: u64,
     pub challenge_bond: u64,
     pub slash_bps: u16,
@@ -412,6 +475,7 @@ pub struct ConfigParams {
 impl ConfigParams {
     fn validate(&self) -> Result<()> {
         require!(self.challenge_secs >= 60 && self.slash_bps <= 10_000 && self.min_bond > 0, RegistryError::BadParams);
+        require!(self.dispute_secs >= 600, RegistryError::BadParams);
         Ok(())
     }
 }
@@ -548,6 +612,30 @@ pub struct Vote<'info> {
     /// CHECK: must equal challenge.challenger (checked in the handler); receives lamports only.
     #[account(mut)]
     pub challenger: AccountInfo<'info>,
+    /// CHECK: must equal job.prover; receives the fee if the proof is upheld.
+    #[account(mut)]
+    pub prover_authority: AccountInfo<'info>,
+    /// CHECK: must equal job.fee_payer; receives the fee back if the proof is rejected.
+    #[account(mut)]
+    pub fee_payer: AccountInfo<'info>,
+}
+
+#[derive(Accounts)]
+pub struct TimeoutChallenge<'info> {
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub job: AccountLoader<'info, Job>,
+    #[account(mut, seeds = [b"challenge", job.key().as_ref()], bump = challenge.bump)]
+    pub challenge: Account<'info, Challenge>,
+    #[account(mut)]
+    pub prover: Account<'info, Prover>,
+    /// CHECK: must equal challenge.challenger; gets the bond back.
+    #[account(mut)]
+    pub challenger: AccountInfo<'info>,
+    /// CHECK: must equal job.fee_payer; gets the fee back.
+    #[account(mut)]
+    pub fee_payer: AccountInfo<'info>,
 }
 
 #[derive(Accounts)]
@@ -556,12 +644,18 @@ pub struct Finalize<'info> {
     pub job: AccountLoader<'info, Job>,
     #[account(mut)]
     pub prover: Account<'info, Prover>,
+    /// CHECK: must equal job.prover; receives the fee.
+    #[account(mut)]
+    pub prover_authority: AccountInfo<'info>,
 }
 
 #[derive(Accounts)]
 pub struct Expire<'info> {
     #[account(mut)]
     pub job: AccountLoader<'info, Job>,
+    /// CHECK: must equal job.fee_payer; gets the fee back.
+    #[account(mut)]
+    pub fee_payer: AccountInfo<'info>,
 }
 
 // ---------- events / errors ----------
@@ -572,6 +666,12 @@ pub struct JobPosted {
     pub requester: Pubkey,
     pub model: Pubkey,
     pub job_id: u64,
+    pub fee_lamports: u64,
+}
+
+#[event]
+pub struct DisputeTimedOut {
+    pub job: Pubkey,
 }
 
 #[event]
@@ -642,4 +742,6 @@ pub enum RegistryError {
     AlreadyVoted,
     #[msg("arithmetic overflow")]
     Overflow,
+    #[msg("payout account does not match the job")]
+    WrongPayee,
 }
