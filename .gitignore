@@ -4,3 +4,5 @@ target/
 *.gguf
 calibration_set.npy
 prompt-lab/results/
+step0/data/
+step0/.venv/
