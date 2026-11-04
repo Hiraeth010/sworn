@@ -8,7 +8,11 @@ Status: **MVP scaffold, tested in LiteSVM; FlashProve proven on real hardware.**
 to end against a mock Jupiter and faked Pyth accounts. Step 0 on a rented H100 passed every
 benchmark: the published Maverick commitment reproduced, the integer model answered 50/50 vault
 prompts in format, and 25/25 vault decisions were proved and verified ([docs/phase-b-results.md](docs/phase-b-results.md)).
-Nothing has run on devnet yet.
+**Live on devnet** (2026-11-04): all three programs deployed, vault `9HnrXi6S2AzL9xTXauskNfrffCTJcqhhBWMWkDRBNXQ`
+(addresses in `devnet/devnet.json`). Epoch 7 ran the whole loop with the agents (snapshot from live Pyth →
+mock-proof attest → challenge window → finalize → settle → execute through devnet-swap): 100 test USDC →
+80 USDC + 0.2140 SOL. Proofs on devnet are mock until a GPU prover is attached. `fp-devnet setup` builds it
+all; `devnet/run_agents.sh` runs the agents.
 
 ## Layout
 
