@@ -4,8 +4,11 @@ A verifiable AI agent network on Solana, built on Anthropic's FlashProve. GPU op
 a committed model, and prove its replies. The flagship app on top is an AI-run vault whose every
 trade decision provably came from the stated model (Llama 4 Maverick, public-weights commitment).
 
-Status: **MVP scaffold, tested in LiteSVM.** Both programs run end to end against a mock Jupiter
-and faked Pyth accounts. Nothing has run on devnet or a GPU yet.
+Status: **MVP scaffold, tested in LiteSVM; FlashProve proven on real hardware.** Both programs run end
+to end against a mock Jupiter and faked Pyth accounts. Step 0 on a rented H100 passed every
+benchmark: the published Maverick commitment reproduced, the integer model answered 50/50 vault
+prompts in format, and 25/25 vault decisions were proved and verified ([docs/phase-b-results.md](docs/phase-b-results.md)).
+Nothing has run on devnet yet.
 
 ## Layout
 
