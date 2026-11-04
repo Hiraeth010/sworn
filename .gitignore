@@ -7,3 +7,4 @@ prompt-lab/results/
 step0/data/
 step0/.venv/
 step0/results/
+__pycache__/
