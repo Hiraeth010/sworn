@@ -112,8 +112,13 @@ def main():
     if mism:
         sys.exit("FAIL: the prompt template pieces don't tokenize independently; see mismatches")
 
+    answers = {a: enc(a) for a in prompt["answers"]}
+    print(f"3. answer token ids: {answers}")
+    special = {s: tok.token_to_id(s) for s in ["<|begin_of_text|>", "<|header_start|>", "<|header_end|>", "<|eot|>", "<|eom|>", "<|end_of_text|>"]}
+    print(f"   special tokens: {special}")
+
     OUT.write_text(json.dumps({"tokenizer_sha256": "172c9eb4beafc72601690da3ccfcede5c2e6806a8d5ec1fca33e22acea8023a4",
-                               "dot": dot, "digits": table}, indent=None) + "\n", encoding="utf-8")
+                               "dot": dot, "answers": answers, "special": special, "digits": table}, indent=None) + "\n", encoding="utf-8")
     print(f"PASS. wrote {OUT.relative_to(ROOT)}")
 
 
