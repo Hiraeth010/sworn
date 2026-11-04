@@ -38,10 +38,20 @@ Two consequences for the vault design:
 
 ## Phase A — free / before renting (do this first)
 
-- [ ] Request Meta access on Hugging Face to the **Llama 2** and **Llama 4** tokenizer repos.
+**Status 2026-11-03:** everything except the Linux VM verify is done, on Windows, with
+`step0/fetch_inputs.py` (pinned downloads, sums match) and `step0/check_digits.py`.
+- Calibration set built with Python 3.13.15 / numpy 2.3.5 / pyarrow 23.0.1 / tokenizers 0.22.2:
+  `the set is as expected` (SHA-256 `a2ce04bd…6c2c02`). File in `step0/data/` (gitignored); copy it to the GPU box.
+- Tokenizer check PASS: all 1,110 digit strings are one token each, long numbers split left-aligned
+  in groups of 3, and 5,000/5,000 random prompts tokenize identically to the on-chain rendering.
+  Ids saved in `step0/digit_table.json` (`.` = 26; answers 0/20/40/60/80/100 = 28/451/1391/1642/1982/1135,
+  one token each; `<|eot|>` = 200008, `<|eom|>` = 200007, `<|end_of_text|>` = 200001).
+- Prompt format pre-screen (hosted Maverick, `prompt-lab`): 200/200 strict, 20/20 repeat-identical.
+
+- [x] Request Meta access on Hugging Face to the **Llama 2** and **Llama 4** tokenizer repos.
       Both are needed for `scales/make_calibration_set.py`. This can take days.
-- [ ] Get the WikiText-2 raw train parquet (`Salesforce/wikitext`).
-- [ ] Build the calibration set **on any machine, no GPU** (needs Python 3.13 and `requirements.txt`):
+- [x] Get the WikiText-2 raw train parquet (`Salesforce/wikitext`).
+- [x] Build the calibration set **on any machine, no GPU** (needs Python 3.13 and `requirements.txt`):
       `python3 scales/make_calibration_set.py TRAIN_PARQUET LLAMA2_TOKENIZER_JSON LLAMA4_TOKENIZER_JSON calibration_set.npy`.
       It must print `the set is as expected`.
 - [ ] **Route 1 + 2 on a cheap Linux VM** (Ubuntu 24.04, ≥2 GB RAM, g++ 13). This is also the
@@ -54,7 +64,7 @@ Two consequences for the vault design:
       verify time and RAM on 2, 4, and 8 vCPUs.
       Local WSL is currently broken (its Ubuntu disk image under `C:\Users\Admin\AppData\Local\wsl\…`
       is missing), so use a VM or reinstall the distro onto D:.
-- [ ] Check the Llama 4 tokenizer (once access is granted): are the strings `0`…`999` each a
+- [x] Check the Llama 4 tokenizer (once access is granted): are the strings `0`…`999` each a
       **single token**? Write down the 1,000 IDs. This decides whether the Solana program can build
       the prompt on-chain (see the MVP design doc).
 
