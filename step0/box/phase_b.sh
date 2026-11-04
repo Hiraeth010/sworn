@@ -35,6 +35,7 @@ need_b1() {
   [ -n "$FIT" ] && [ -f "$COMMIT/ivk/leaf/0.bin" ] || die "no finished fit + commitment in $M: run b1 first"
   grep -q "$ID" "$COMMIT/cp_commit.log" || die "$COMMIT is not the published commitment $ID"
   IVK=$COMMIT/ivk ISK=$COMMIT/isk
+  if [ -d "$K" ] && [ ! -f "$K/layout.txt" ]; then cp "$FIT/config/layout.txt" "$K/"; fi
 }
 timed() { # label, command...: runs it, appends "label secs peakMB exit" to timings.tsv
   local label=$1 t; shift
@@ -99,7 +100,7 @@ gen)
   log "model directory $K from $FIT"
   if [ ! -d "$K" ]; then
     mkdir -m 700 "$K"
-    cp "$FIT/config/policy.txt" "$FIT/config/KL.bin" "$K/"
+    cp "$FIT/config/policy.txt" "$FIT/config/KL.bin" "$FIT/config/layout.txt" "$K/"
     "$BASE/venv/bin/python" -I - "$K" "$F" <<'EOF'
 import json, sys
 from pathlib import Path
@@ -178,6 +179,7 @@ check)
   done <"$R/requests/list.txt"
   ok=$(grep -c 'exit=0' "$RES/check.txt" || true)
   echo "verified $ok of $(wc -l <"$R/requests/list.txt")"
+  ! grep -q 'exit=2' "$RES/check.txt" || die "check_proof could not run on some proofs (exit 2): see $RES/check.txt"
   log "B3: cp_verify directly on the first, as fp-agent will run it (stdout only), with the served y and with y = 0"
   read -r name range rid end < <(head -1 "$R/requests/list.txt")
   for y in served zero; do
@@ -213,7 +215,11 @@ EOF
     --commitment-id "$ID" --public-key-dir "$IVK" --parameter-file "$K/policy.txt" --scales-file "$K/KL.bin" \
     >"$RES/tamper.txt" 2>&1 || code=$?
   echo "check_proof on the tampered request: exit $code: $(tail -1 "$RES/tamper.txt")"
-  [ $code -ne 0 ] && echo "B8 PASS: refused" | tee -a "$RES/tamper.txt" || echo "B8 FAIL: accepted a changed answer" | tee -a "$RES/tamper.txt"
+  case $code in
+    1) echo "B8 PASS: refused" | tee -a "$RES/tamper.txt" ;;
+    0) echo "B8 FAIL: accepted a changed answer" | tee -a "$RES/tamper.txt" ;;
+    *) echo "B8 ERROR: check_proof could not run (exit $code), see $RES/tamper.txt" | tee -a "$RES/tamper.txt"; exit 1 ;;
+  esac
   ;;
 
 pack)
