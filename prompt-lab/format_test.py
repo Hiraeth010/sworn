@@ -165,10 +165,12 @@ def main():
                 sys.exit(f"network error: {e}")
 
     rows, kinds, dist, lat, ptoks, ctoks, finish = [], Counter(), Counter(), [], [], [], Counter()
+    print(f"asking {'mock model' if a.mock else f'{a.provider} {model}'}: {a.n} snapshots + {min(a.repeats, a.n)} repeats", flush=True)
     with out.open("w", encoding="utf-8") as f:
         for i, s in enumerate(snaps):
             reply, usage, fin, dt = ask(s)
             k = classify(reply, answers)
+            print(f"  {i + 1:4d}/{a.n}  {k:7s} {reply!r}  ({dt:.1f}s)", flush=True)
             kinds[k] += 1
             dist[reply.strip() if k != "junk" else "<junk>"] += 1
             lat.append(dt)
@@ -180,8 +182,9 @@ def main():
             row = {"snapshot": s, "reply": reply, "kind": k, "usage": usage, "finish": fin, "secs": round(dt, 3)}
             rows.append(row)
             f.write(json.dumps(row) + "\n")
+            f.flush()
             if (i + 1) % 25 == 0:
-                print(f"  {i + 1}/{a.n}  strict so far {kinds['strict'] / (i + 1):.1%}", flush=True)
+                print(f"  -- strict so far {kinds['strict'] / (i + 1):.1%}", flush=True)
 
         same = 0
         rep = snaps[: min(a.repeats, len(snaps))]
