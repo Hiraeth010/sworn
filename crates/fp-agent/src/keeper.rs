@@ -42,7 +42,7 @@ impl Executor for DevnetSwap {
             math::Side::SellSol => (v.sol_vault, v.usdc_vault, pool_wsol, pool_usdc),
         };
         let metas = vec![
-            AccountMeta::new_readonly(*vault_key, true), // the vault PDA signs inside execute
+            AccountMeta::new_readonly(*vault_key, false), // not a tx signer: the vault program signs for its PDA in the CPI
             AccountMeta::new(user_in, false),
             AccountMeta::new(user_out, false),
             AccountMeta::new_readonly(self.pool, false),
