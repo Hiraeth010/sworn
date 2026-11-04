@@ -132,7 +132,7 @@ prove)
   mkdir -m 700 "$R/requests"
   log "B3: one request file per reply (spool.py make-request 1024), queued in $S"
   n=0
-  for f in "$R"/replies.1/s*.json; do
+  for f in "$R"/replies.1/s[0-9]*.json; do
     name=$(basename "$f" .json)
     end=$(python3 -I -c 'import json, sys; last = json.load(open(sys.argv[1]))["reply_token_ids"][-1]; print(last if str(last) in sys.argv[2].split(",") else "none")' "$f" "$ENDS")
     range=$(python3 integrations/spool.py make-request 1024 "$f" "$f" "$end" "$R/requests/$name.req")
