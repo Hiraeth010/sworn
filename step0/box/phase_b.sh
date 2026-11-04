@@ -13,6 +13,7 @@
 #
 # Every stage logs to ~/fp/results/<stage>.log and stops at the first failure.
 set -euo pipefail
+umask 022
 [ -n "${1:-}" ] || { sed -n '2,13p' "$0"; exit 2; }
 [ -f "$HOME/fp/env.sh" ] || { echo "no ~/fp/env.sh: run ~/fpv/box/setup.sh first" >&2; exit 1; }
 . "$HOME/fp/env.sh"   # PATH (nvcc, venv), BASE FP W M F FPV, cd $FP

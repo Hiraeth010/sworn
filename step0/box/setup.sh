@@ -15,6 +15,7 @@
 #   7. run.sh needs
 # Safe to run again: each step skips what is already there.
 set -euo pipefail
+umask 022   # FlashProve refuses directories that group or others can write (Lambda's default umask is 002)
 
 FP_COMMIT=9e2bdd8f
 CAL_SHA=a2ce04bd55b1b6fa2b9148744e087f5a2a484c1b3d525ea9fb2fc1ab8c6c2c02
@@ -104,6 +105,7 @@ nvcc --version | grep -q 'V13.2.86' || die "nvcc is not 13.2.86"
 log "env file"
 cat >"$BASE/env.sh" <<EOF
 # source ~/fp/env.sh in every new shell
+umask 022
 export PATH="$cuda/nvidia/cu13/bin:$BASE/venv/bin:\$HOME/.local/bin:\$PATH"
 export BASE="$BASE" FP="$FP" W="$W" M="$M" F="$F" FPV="$FPV"
 export CUDA_VISIBLE_DEVICES=0

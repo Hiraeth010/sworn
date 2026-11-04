@@ -5,6 +5,7 @@
 #   box.sh start  IP NAME 'COMMAND'   run COMMAND in a detached tmux session NAME on the box
 #   box.sh tail   IP NAME [LINES]     show the last lines of that session
 #   box.sh ssh    IP     interactive shell
+#   box.sh run    IP FILE   run a local bash script on the box (stdin), print its output
 #   box.sh pull   IP     copy ~/fp/results.tgz to step0/results/ on the PC and unpack it
 #
 # The login user is "ubuntu" (Lambda's default); set BOX_USER to change it.
@@ -32,6 +33,9 @@ tail)
   ;;
 ssh)
   "${SSH[@]}"
+  ;;
+run)
+  "${SSH[@]}" 'bash -s' < "${3:?script file}"
   ;;
 pull)
   mkdir -p "$REPO/step0/results"
