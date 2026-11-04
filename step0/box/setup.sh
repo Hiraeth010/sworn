@@ -15,6 +15,7 @@
 #   7. run.sh needs
 # Safe to run again: each step skips what is already there.
 set -euo pipefail
+trap 'echo "STOP: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 umask 022   # FlashProve refuses directories that group or others can write (Lambda's default umask is 002)
 
 FP_COMMIT=9e2bdd8f
@@ -46,8 +47,8 @@ avail=$(awk '/MemAvailable/ { print int($2 * 1024 / 1e9) }' /proc/meminfo)
 echo "available RAM: $avail GB"
 [ "$avail" -ge 330 ] || die "only $avail GB of RAM available; commit needs 330 GB"
 mkdir -p "$BASE"
-fs=$(df -P --output=fstype "$BASE" | tail -1 | tr -d ' ')
-free_gb=$(df -P -B1000000000 --output=avail "$BASE" | tail -1 | tr -d ' ')
+fs=$(df --output=fstype "$BASE" | tail -1 | tr -d ' ')
+free_gb=$(df -B1000000000 --output=avail "$BASE" | tail -1 | tr -d ' ')
 echo "disk at $BASE: $free_gb GB free, file system $fs"
 [ "$free_gb" -ge 300 ] || die "need 300 GB free on a local disk at $BASE"
 case $fs in nfs* | cifs | fuse* | 9p | virtiofs) die "$BASE is on $fs, not a local disk" ;; esac
@@ -83,7 +84,7 @@ git -C "$FP" log --oneline -1
 
 log "3b. FlashProve's pinned Python packages"
 "$BASE/venv/bin/pip" install -q --require-hashes -r "$FP/requirements.txt"
-"$BASE/venv/bin/python" -c 'import torch, numpy, gguf, pyarrow, tokenizers; print("torch", torch.__version__, "numpy", numpy.__version__, "gguf", gguf.__version__)'
+"$BASE/venv/bin/python" -c 'import importlib.metadata as m, torch, numpy, gguf, pyarrow, tokenizers; print(*(f"{n} {m.version(n)}" for n in ("torch", "numpy", "gguf", "pyarrow", "tokenizers")))'
 
 log "4. CUDA 13.2 Update 2 (nvcc 13.2.86) from NVIDIA's pip packages"
 cuda=$HOME/cuda-13.2.86
