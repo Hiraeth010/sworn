@@ -18,6 +18,7 @@ and faked Pyth accounts. Nothing has run on devnet or a GPU yet.
 | `crates/fp-agent` | Off-chain agent: **keeper** (snapshot, finalize, expire, settle, execute, void), **prover** (mock, or `--prover-cmd` that runs the GPU box script), **verifier** (mock, or real `cp_verify` with FlashProve's acceptance rule; challenges, votes, times out stuck disputes). One `Chain` trait, so it runs over RPC (`--features rpc` binary) or LiteSVM |
 | `crates/e2e` | LiteSVM end-to-end tests: both compiled programs, faked Pyth accounts, mock Jupiter, plus the agent roles driven against them |
 | `tests/mock-jupiter` | TEST ONLY: deployed at Jupiter v6's id in LiteSVM. Honest swap, or a malicious one |
+| `step0/` | Step-0 benchmarks: tokenizer + calibration-set scripts (`fetch_inputs.py`, `check_digits.py`, `make_vault_prompts.py`), WSL scripts (`wsl/`: verifier build and timings, SSH key, `box.sh` to drive the GPU box), GPU-box scripts (`box/`). Runbook: `docs/phase-b-runbook.md` |
 | `docs/` | Research context, step-0 benchmark plan, MVP design |
 | `FlashProve/` | Upstream clone (v0.16.0, Apache 2.0), not tracked |
 
