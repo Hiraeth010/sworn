@@ -38,7 +38,7 @@ Two consequences for the vault design:
 
 ## Phase A — free / before renting (do this first)
 
-**Status 2026-11-03:** everything except the Linux VM verify is done, on Windows, with
+**Status 2026-11-03: Phase A done.** Tokenizer work ran on Windows with
 `step0/fetch_inputs.py` (pinned downloads, sums match) and `step0/check_digits.py`.
 - Calibration set built with Python 3.13.15 / numpy 2.3.5 / pyarrow 23.0.1 / tokenizers 0.22.2:
   `the set is as expected` (SHA-256 `a2ce04bd…6c2c02`). File in `step0/data/` (gitignored); copy it to the GPU box.
@@ -47,6 +47,22 @@ Two consequences for the vault design:
   Ids saved in `step0/digit_table.json` (`.` = 26; answers 0/20/40/60/80/100 = 28/451/1391/1642/1982/1135,
   one token each; `<|eot|>` = 200008, `<|eom|>` = 200007, `<|end_of_text|>` = 200001).
 - Prompt format pre-screen (hosted Maverick, `prompt-lab`): 200/200 strict, 20/20 repeat-identical.
+- Verifier on this PC's WSL (Ubuntu 24.04 at `D:/WSL/Ubuntu-24.04`, user `dev`, clean LF clone at
+  `~/FlashProve` commit 9e2bdd8f; scripts in `step0/wsl/`). `verifier/build.sh`: 55 s, 1.3 GB peak.
+  CPU has `sha_ni`. Results (`taskset` to mimic small VMs):
+
+  | Proof | Cores | Result | Time | Peak RAM |
+  |---|---|---|---|---|
+  | small example | 16 | YES | 1.3 s | 153 MiB |
+  | full-size (1,001 tokens) | 1 | YES | 21.4 s | 3.3 GiB |
+  | full-size | 2 (`-j 2`) | YES | 18.1 s | 3.3 GiB |
+  | full-size | 4 (`-j 4`) | YES | 17.7 s | 3.3 GiB |
+  | full-size | 8 (`-j 8`) | YES | 15.8 s | 3.3 GiB |
+  | full-size, one request byte changed | 8 | **NO: proof-refused**, exit 1 | 2.4 s | 545 MiB |
+
+  So a 2-vCPU / 4 GB VM verifies a full proof in ~20 s: challengers are cheap (answers Phase D q4,
+  pending B6 on a real proof of ours). fp-agent's acceptance rule passes on the real output
+  (`crates/fp-agent/tests/real_cp_verify_output.rs`).
 
 - [x] Request Meta access on Hugging Face to the **Llama 2** and **Llama 4** tokenizer repos.
       Both are needed for `scales/make_calibration_set.py`. This can take days.
@@ -54,7 +70,7 @@ Two consequences for the vault design:
 - [x] Build the calibration set **on any machine, no GPU** (needs Python 3.13 and `requirements.txt`):
       `python3 scales/make_calibration_set.py TRAIN_PARQUET LLAMA2_TOKENIZER_JSON LLAMA4_TOKENIZER_JSON calibration_set.npy`.
       It must print `the set is as expected`.
-- [ ] **Route 1 + 2 on a cheap Linux VM** (Ubuntu 24.04, ≥2 GB RAM, g++ 13). This is also the
+- [x] **Route 1 + 2 on a cheap Linux VM** (Ubuntu 24.04, ≥2 GB RAM, g++ 13). This is also the
       challenger's machine, so time it:
       ```
       verifier/build.sh
