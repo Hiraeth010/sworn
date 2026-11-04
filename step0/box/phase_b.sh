@@ -3,6 +3,9 @@
 #
 #   bash ~/fpv/box/phase_b.sh b1        B1: build, download 232 GB, fit, commit, compare with the
 #                                       published commitment, prove FlashProve's example (2-3 h)
+#   bash ~/fpv/box/phase_b.sh fastdl    the 5 weight files with Hugging Face's xet downloader (~15x faster
+#                                       than run.sh's curl on Lambda), moved into the weights directory
+#   bash ~/fpv/box/phase_b.sh b1rest    B1 from stage download on (after build, or after fastdl)
 #   bash ~/fpv/box/phase_b.sh intmodel  install the integer-model package (can run beside b1)
 #   bash ~/fpv/box/phase_b.sh gen       B4 + B5: the integer model answers the 50 vault prompts, twice
 #   bash ~/fpv/box/phase_b.sh prove     B3 + B2: prove the vault replies (1 alone, then a batch of 24)
@@ -13,8 +16,9 @@
 #
 # Every stage logs to ~/fp/results/<stage>.log and stops at the first failure.
 set -euo pipefail
+trap 'echo "STOP: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 umask 022
-[ -n "${1:-}" ] || { sed -n '2,13p' "$0"; exit 2; }
+[ -n "${1:-}" ] || { sed -n '2,16p' "$0"; exit 2; }
 [ -f "$HOME/fp/env.sh" ] || { echo "no ~/fp/env.sh: run ~/fpv/box/setup.sh first" >&2; exit 1; }
 . "$HOME/fp/env.sh"   # PATH (nvcc, venv), BASE FP W M F FPV, cd $FP
 ID=c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46   # published public-weights commitment
@@ -54,6 +58,27 @@ case $stage in
 b1)
   log "B1: examples/maverick/run.sh all (prints each stage's expected and actual result)"
   timed b1_all examples/maverick/run.sh all "$M" --weights "$F"
+  grep -h "finished as expected, in" "$M"/logs/run.*.log | tee "$RES/b1_stage_times.txt" || true
+  need_b1
+  log "B1 PASS: commitment $COMMIT is the published one"
+  ;;
+
+fastdl)
+  log "weights via hf download (same repository and revision as run.sh), then into $F"
+  REV=$(sed -n 's/^revision=//p' examples/maverick/run.sh)
+  [ -x "$BASE/hfvenv/bin/hf" ] || { uv venv -q --python 3.13.15 "$BASE/hfvenv" && uv pip install -q --python "$BASE/hfvenv" "huggingface_hub[hf_xet]"; }
+  HF_XET_HIGH_PERFORMANCE=1 timed fastdl "$BASE/hfvenv/bin/hf" download unsloth/Llama-4-Maverick-17B-128E-Instruct-GGUF \
+    --revision "$REV" --include 'UD-Q4_K_XL/*.gguf' --local-dir "$BASE/dl"
+  [ -z "$(pgrep -f 'curl --disable' || true)" ] || die "run.sh's curl is still appending to $F: stop b1 first (Ctrl-C once)"
+  for g in "$BASE"/dl/UD-Q4_K_XL/*.gguf; do mv -f "$g" "$F/"; done
+  ls -la "$F"
+  ;;
+
+b1rest)
+  log "B1 from stage download (complete files are not fetched again) to prove"
+  for s in download checksums fit commit compare prove; do
+    timed "b1_$s" examples/maverick/run.sh "$s" "$M" --weights "$F"
+  done
   grep -h "finished as expected, in" "$M"/logs/run.*.log | tee "$RES/b1_stage_times.txt" || true
   need_b1
   log "B1 PASS: commitment $COMMIT is the published one"
