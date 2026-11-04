@@ -22,6 +22,12 @@ use state::*;
 declare_id!("C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR");
 
 pub const JUPITER_V6: Pubkey = pubkey!("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
+/// The program `execute` trades through: Jupiter v6, or, in a `--features devnet` build only, the
+/// devnet-swap stand-in (Jupiter isn't deployed on devnet). The post-trade checks are the same.
+#[cfg(not(feature = "devnet"))]
+pub const SWAP_PROGRAM: Pubkey = JUPITER_V6;
+#[cfg(feature = "devnet")]
+pub const SWAP_PROGRAM: Pubkey = pubkey!("4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW");
 
 #[program]
 pub mod proven_vault {
@@ -432,7 +438,7 @@ pub mod proven_vault {
         infos.push(ctx.accounts.jupiter_program.to_account_info());
         let id = v.vault_id.to_le_bytes();
         let seeds: &[&[u8]] = &[b"vault", v.admin.as_ref(), &id, &[v.bump]];
-        invoke_signed(&Instruction { program_id: JUPITER_V6, accounts: metas, data: route_data }, &infos, &[seeds])?;
+        invoke_signed(&Instruction { program_id: SWAP_PROGRAM, accounts: metas, data: route_data }, &infos, &[seeds])?;
 
         // Check what actually happened.
         ctx.accounts.usdc_vault.reload()?;
@@ -654,8 +660,8 @@ pub struct Execute<'info> {
     #[account(mut)]
     pub sol_vault: Box<Account<'info, TokenAccount>>,
     pub share_mint: Box<Account<'info, Mint>>,
-    /// CHECK: Jupiter v6 program id.
-    #[account(address = JUPITER_V6)]
+    /// CHECK: Jupiter v6 (or devnet-swap in a devnet build).
+    #[account(address = SWAP_PROGRAM)]
     pub jupiter_program: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
 }

@@ -11,6 +11,55 @@ use proven_vault::state::{epoch_state, Vault};
 /// Builds the swap route for `execute`: remaining accounts, route data, extra signers.
 pub trait Executor {
     fn route(&mut self, c: &dyn Chain, vault_key: &Pubkey, v: &Vault, plan: &math::TradePlan) -> Result<(Vec<AccountMeta>, Vec<u8>, Vec<Keypair>)>;
+    /// The program the vault build trades through (its `SWAP_PROGRAM`).
+    fn swap_program(&self) -> Pubkey {
+        proven_vault::JUPITER_V6
+    }
+}
+
+/// devnet-swap's program id (programs/devnet-swap), the vault's SWAP_PROGRAM in a devnet build.
+pub const DEVNET_SWAP: Pubkey = solana_sdk::pubkey!("4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW");
+
+/// Routes through devnet-swap's oracle-priced pool: spend the plan's max_in, ask for its min_out.
+pub struct DevnetSwap {
+    pub pool: Pubkey,
+    pub price: Pubkey,
+}
+
+impl DevnetSwap {
+    pub fn pool_accounts(pool: &Pubkey) -> (Pubkey, Pubkey) {
+        let usdc = Pubkey::find_program_address(&[b"usdc", pool.as_ref()], &DEVNET_SWAP).0;
+        let wsol = Pubkey::find_program_address(&[b"wsol", pool.as_ref()], &DEVNET_SWAP).0;
+        (usdc, wsol)
+    }
+}
+
+impl Executor for DevnetSwap {
+    fn route(&mut self, _c: &dyn Chain, vault_key: &Pubkey, v: &Vault, plan: &math::TradePlan) -> Result<(Vec<AccountMeta>, Vec<u8>, Vec<Keypair>)> {
+        let (pool_usdc, pool_wsol) = Self::pool_accounts(&self.pool);
+        let (user_in, user_out, pool_in, pool_out) = match plan.side {
+            math::Side::BuySol => (v.usdc_vault, v.sol_vault, pool_usdc, pool_wsol),
+            math::Side::SellSol => (v.sol_vault, v.usdc_vault, pool_wsol, pool_usdc),
+        };
+        let metas = vec![
+            AccountMeta::new_readonly(*vault_key, true), // the vault PDA signs inside execute
+            AccountMeta::new(user_in, false),
+            AccountMeta::new(user_out, false),
+            AccountMeta::new_readonly(self.pool, false),
+            AccountMeta::new(pool_in, false),
+            AccountMeta::new(pool_out, false),
+            AccountMeta::new_readonly(self.price, false),
+            AccountMeta::new_readonly(spl_token::ID, false),
+        ];
+        // Anchor instruction: sha256("global:swap")[..8] ++ amount_in ++ min_out
+        let mut data = anchor_lang::solana_program::hash::hash(b"global:swap").to_bytes()[..8].to_vec();
+        data.extend_from_slice(&plan.max_in.to_le_bytes());
+        data.extend_from_slice(&plan.min_out.to_le_bytes());
+        Ok((metas, data, vec![]))
+    }
+    fn swap_program(&self) -> Pubkey {
+        DEVNET_SWAP
+    }
 }
 
 /// Read a Pyth PriceUpdateV2 account: (micro-USD price, publish_time).
@@ -109,6 +158,7 @@ impl Keeper {
                     return Ok(Some(Action::VoidStale(idx)));
                 }
                 let Some(exec) = self.executor.as_mut() else { return Ok(None) };
+                let swap_program = exec.swap_program();
                 let (price, _) = read_price(c, &self.price)?;
                 let (usdc, sol) = (token_amount(c, &v.usdc_vault)?, token_amount(c, &v.sol_vault)?);
                 let plan = math::plan_trade(usdc, sol, price, e.target_sol_pct, v.max_move_bps as u64, v.max_slippage_bps as u64, v.min_trade_micro);
@@ -118,7 +168,7 @@ impl Keeper {
                 };
                 let mut signers: Vec<&Keypair> = vec![&self.key];
                 signers.extend(extra.iter());
-                c.send(vec![ix::execute(&me, &self.vault, &v, idx, &self.price, route, data)], &signers)?;
+                c.send(vec![ix::execute(&me, &self.vault, &v, idx, &self.price, &swap_program, route, data)], &signers)?;
                 Ok(Some(Action::Execute(idx)))
             }
             _ => Ok(None),

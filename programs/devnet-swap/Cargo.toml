@@ -1,0 +1,22 @@
+[package]
+name = "devnet-swap"
+version = "0.1.0"
+edition = "2021"
+description = "DEVNET ONLY: oracle-priced SOL/USDC pool standing in for Jupiter, which devnet doesn't have"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "devnet_swap"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+anchor-spl = "0.31.1"
+fp-core = { path = "../../crates/fp-core" }

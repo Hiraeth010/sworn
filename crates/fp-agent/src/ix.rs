@@ -56,7 +56,8 @@ pub fn void_stale(vault_key: &Pubkey, index: u64) -> Instruction {
 }
 
 /// `execute` with the swap route's accounts appended as remaining accounts.
-pub fn execute(keeper: &Pubkey, vault_key: &Pubkey, v: &Vault, index: u64, price: &Pubkey, route: Vec<AccountMeta>, route_data: Vec<u8>) -> Instruction {
+/// `swap_program` is the program the vault build calls: Jupiter, or devnet-swap for a devnet build.
+pub fn execute(keeper: &Pubkey, vault_key: &Pubkey, v: &Vault, index: u64, price: &Pubkey, swap_program: &Pubkey, route: Vec<AccountMeta>, route_data: Vec<u8>) -> Instruction {
     let mut accounts = proven_vault::accounts::Execute {
         keeper: *keeper,
         vault: *vault_key,
@@ -65,7 +66,7 @@ pub fn execute(keeper: &Pubkey, vault_key: &Pubkey, v: &Vault, index: u64, price
         usdc_vault: v.usdc_vault,
         sol_vault: v.sol_vault,
         share_mint: v.share_mint,
-        jupiter_program: proven_vault::JUPITER_V6,
+        jupiter_program: *swap_program,
         token_program: spl_token::ID,
     }
     .to_account_metas(None);

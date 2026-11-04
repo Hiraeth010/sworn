@@ -1,11 +1,12 @@
 //! fp-agent: run one role against an RPC node.
 //!
-//!   fp-agent keeper   --rpc URL --keypair FILE --vault PUBKEY --price PUBKEY
+//!   fp-agent keeper   --rpc URL --keypair FILE --vault PUBKEY --price PUBKEY [--devnet-swap POOL]
 //!   fp-agent prover   --rpc URL --keypair FILE --vault PUBKEY --store DIR (--mock-answer 100050 | --prover-cmd PROG [ARG..] --)
 //!   fp-agent verifier --rpc URL --keypair FILE --vault PUBKEY --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR) [--challenge]
 //!
 //! Common: --interval SECS (default 10), --once.
 //! --mock-answer takes the answer's token ids, comma-separated (end token is appended).
+//! --devnet-swap: execute trades through devnet-swap's POOL (needs the vault's devnet build).
 
 use std::{collections::HashMap, path::PathBuf, str::FromStr, time::Duration};
 
@@ -73,8 +74,11 @@ fn main() {
 
     let mut tick: Box<dyn FnMut(&mut dyn Chain) -> fp_agent::Result<Vec<fp_agent::Action>>> = match a.role.as_str() {
         "keeper" => {
-            // No executor yet on a real cluster: settled epochs void after execute_secs. See README.
-            let mut k = Keeper { key, vault, price: a.pubkey("--price"), executor: None };
+            // Without --devnet-swap there is no executor yet: settled epochs void after execute_secs.
+            let price = a.pubkey("--price");
+            let executor: Option<Box<dyn fp_agent::keeper::Executor>> =
+                a.flags.get("--devnet-swap").map(|_| Box::new(fp_agent::keeper::DevnetSwap { pool: a.pubkey("--devnet-swap"), price }) as _);
+            let mut k = Keeper { key, vault, price, executor };
             Box::new(move |c| k.tick(c))
         }
         "prover" => {

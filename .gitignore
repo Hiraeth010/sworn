@@ -8,3 +8,5 @@ step0/data/
 step0/.venv/
 step0/results/
 __pycache__/
+keys/
+devnet/logs/

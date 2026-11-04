@@ -10,6 +10,8 @@ name = "proven_vault"
 
 [features]
 default = []
+# Trade through devnet-swap instead of Jupiter. For devnet deployments only.
+devnet = []
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []

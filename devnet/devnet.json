@@ -1,0 +1,22 @@
+{
+  "admin": "77daUiGrPYV8Ui41TnRPMgsc8GjtdVGzcdmWN23MJbkk",
+  "config": "Fx6ecY3uALQPMKW1gMV5oEEq8dM7BFvmgKwvLq2douRi",
+  "devnet_swap": "4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW",
+  "model": "FU36g5HVDbKJkw8iVkqgFgFoJuqnhHshQfHXDeXD1L9Y",
+  "pool": "6F4JRoSD5WD1t8an9VUKG5p3FKBgbkSdB3qr2Eo54UqV",
+  "pool_usdc": "FomPGS8Fi4mhfiFTQcdbpBxxEZu78koEymxL4aEdnjPp",
+  "pool_wsol": "B3HLU6a4ZP8Zx1Mr3kPoz2yX8juVaVGQ18zuC63XqGyM",
+  "price": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+  "proof_registry": "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4",
+  "proven_vault": "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR",
+  "prover": "EjSmuHaDdnhkVfrEoW4wkkxmsKnUZ81xPNM72xisevzr",
+  "prover_pda": "2TzqfL15ggv5pYKFMRtn1vmSHexmzXaRatKg6H99MiRA",
+  "share_mint": "FJzMnueRxXJe5nExKmtajizz99rjR2MfBw5W39uBPCwP",
+  "sol_vault": "CdnpxxJHH6KdbP3y2x3MKzqNrrqbdFeJgdziLWzMNAyw",
+  "tables": "8jFd6FhWBWBXYv2vNJdzo8a1jKiNz3QXg61FH495E4E3",
+  "template": "TVVVy9JuSbSBqjbQXQ9bBt8MC4W7KCgm3agg2MkssTX",
+  "usdc_mint": "HK3yzmeyuhiazoDSSbnTMVRjVracAbxc1pkMhFRTkMcb",
+  "usdc_vault": "6PTLFtKWuDJxFf1o7Nckkb72dMoH3i4HXgpxKtkSSxso",
+  "vault": "9HnrXi6S2AzL9xTXauskNfrffCTJcqhhBWMWkDRBNXQ",
+  "verifier": "BXNVqf1kishpXSNPf2m3n3BvNTwr9p5SwqoVKnWoMXti"
+}

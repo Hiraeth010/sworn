@@ -10,6 +10,7 @@ proof_registry = "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4"
 proven_vault = "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR"
 
 [programs.devnet]
+devnet_swap = "4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW"
 proof_registry = "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4"
 proven_vault = "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR"
 
