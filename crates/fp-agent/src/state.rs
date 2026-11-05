@@ -64,6 +64,15 @@ pub fn job_pda(vault: &Pubkey, index: u64) -> Pubkey {
 pub fn challenge_pda(job: &Pubkey) -> Pubkey {
     pda(&[b"challenge", job.as_ref()], &REG)
 }
+pub fn verifier_set_pda() -> Pubkey {
+    pda(&[b"verifiers"], &REG)
+}
+pub fn verifier_pda(authority: &Pubkey) -> Pubkey {
+    pda(&[b"verifier", authority.as_ref()], &REG)
+}
+pub fn vote_pda(challenge: &Pubkey, voter: &Pubkey) -> Pubkey {
+    pda(&[b"vote", challenge.as_ref(), voter.as_ref()], &REG)
+}
 pub fn epoch_pda(vault: &Pubkey, index: u64) -> Pubkey {
     pda(&[b"epoch", vault.as_ref(), &index.to_le_bytes()], &VLT)
 }
@@ -111,6 +120,12 @@ pub fn challenge(c: &dyn Chain, k: &Pubkey) -> Result<proof_registry::Challenge>
 }
 pub fn registry_config(c: &dyn Chain) -> Result<proof_registry::Config> {
     anchor(c, &config_pda())
+}
+pub fn verifier_set(c: &dyn Chain) -> Result<proof_registry::VerifierSet> {
+    anchor(c, &verifier_set_pda())
+}
+pub fn verifier(c: &dyn Chain, authority: &Pubkey) -> Result<proof_registry::Verifier> {
+    anchor(c, &verifier_pda(authority))
 }
 
 /// Zero-copy accounts: skip the 8-byte discriminator and read the struct as-is.

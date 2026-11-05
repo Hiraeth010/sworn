@@ -136,6 +136,7 @@ pub fn challenge(challenger: &Pubkey, job: &Pubkey) -> Instruction {
         accounts: proof_registry::accounts::OpenChallenge {
             challenger: *challenger,
             config: config_pda(),
+            verifier_set: verifier_set_pda(),
             job: *job,
             challenge: challenge_pda(job),
             system_program: system_program::ID,
@@ -145,12 +146,18 @@ pub fn challenge(challenger: &Pubkey, job: &Pubkey) -> Instruction {
     }
 }
 
-pub fn vote(member: &Pubkey, job: &Pubkey, prover_authority: &Pubkey, challenger: &Pubkey, fee_payer: &Pubkey, valid: bool) -> Instruction {
+/// A staked verifier's vote on a challenged job.
+pub fn vote(voter: &Pubkey, job: &Pubkey, prover_authority: &Pubkey, challenger: &Pubkey, fee_payer: &Pubkey, valid: bool) -> Instruction {
+    let challenge = challenge_pda(job);
     Instruction {
         program_id: REG,
         accounts: proof_registry::accounts::Vote {
-            member: *member,
+            voter: *voter,
             config: config_pda(),
+            verifier_set: verifier_set_pda(),
+            verifier: verifier_pda(voter),
+            vote_record: vote_pda(&challenge, voter),
+            system_program: system_program::ID,
             job: *job,
             challenge: challenge_pda(job),
             prover: prover_pda(prover_authority),
@@ -160,6 +167,73 @@ pub fn vote(member: &Pubkey, job: &Pubkey, prover_authority: &Pubkey, challenger
         }
         .to_account_metas(None),
         data: proof_registry::instruction::Vote { valid }.data(),
+    }
+}
+
+/// Stake `lamports` and become a verifier.
+pub fn register_verifier(authority: &Pubkey, lamports: u64) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::RegisterVerifier {
+            authority: *authority,
+            verifier_set: verifier_set_pda(),
+            verifier: verifier_pda(authority),
+            system_program: system_program::ID,
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::RegisterVerifier { stake: lamports }.data(),
+    }
+}
+
+fn verifier_self(authority: &Pubkey) -> Vec<solana_sdk::instruction::AccountMeta> {
+    proof_registry::accounts::VerifierSelf {
+        authority: *authority,
+        config: config_pda(),
+        verifier_set: verifier_set_pda(),
+        verifier: verifier_pda(authority),
+        system_program: system_program::ID,
+    }
+    .to_account_metas(None)
+}
+
+pub fn add_verifier_stake(authority: &Pubkey, lamports: u64) -> Instruction {
+    Instruction { program_id: REG, accounts: verifier_self(authority), data: proof_registry::instruction::AddVerifierStake { amount: lamports }.data() }
+}
+
+pub fn unbond_verifier(authority: &Pubkey) -> Instruction {
+    Instruction { program_id: REG, accounts: verifier_self(authority), data: proof_registry::instruction::UnbondVerifier {}.data() }
+}
+
+pub fn withdraw_verifier(authority: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::WithdrawVerifier { authority: *authority, verifier: verifier_pda(authority) }.to_account_metas(None),
+        data: proof_registry::instruction::WithdrawVerifier {}.data(),
+    }
+}
+
+/// Settle `voter`'s vote on a finished dispute (anyone may send it).
+pub fn settle_vote(challenge: &Pubkey, voter: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::SettleVote {
+            verifier_set: verifier_set_pda(),
+            challenge: *challenge,
+            vote_record: vote_pda(challenge, voter),
+            verifier: verifier_pda(voter),
+            authority: *voter,
+            incinerator: proof_registry::INCINERATOR,
+        }
+        .to_account_metas(None),
+        data: proof_registry::instruction::SettleVote {}.data(),
+    }
+}
+
+pub fn close_challenge(challenge: &Pubkey, challenger: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::CloseChallenge { challenge: *challenge, challenger: *challenger }.to_account_metas(None),
+        data: proof_registry::instruction::CloseChallenge {}.data(),
     }
 }
 

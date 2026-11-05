@@ -4,7 +4,8 @@
 //!
 //! Run from the repository root. Every step skips what already exists, so a failed run can be
 //! re-run. It sets up:
-//! - the registry (config, committee, FlashProve's published Maverick commitment, a bonded prover);
+//! - the registry (config, the staked verifier set with our verifier staked, FlashProve's published
+//!   Maverick commitment, a bonded prover);
 //! - the vault protocol (treasury, fee rates) and the model's shared digit table (real Llama 4 ids);
 //! - test tokens tSOL/tBTC/tETH/tBONK/tJUP, each with a devnet-swap pool priced by its live Pyth
 //!   feed (devnet has no Jupiter and little SOL, so every devnet vault trades test tokens);
@@ -140,6 +141,37 @@ impl S {
     }
 }
 
+/// Devnet verifier rules, and our verifier staked: 0.05 SOL minimum, a side wins at two thirds of
+/// all stake, 20% of the loser's forfeit goes to the right voters, wrong voters lose 10%.
+const VERIFIER_PARAMS: proof_registry::VerifierParams = proof_registry::VerifierParams { min_stake: SOL / 20, quorum_bps: 6_667, reward_bps: 2_000, slash_bps: 1_000 };
+
+fn staked_verifiers(s: &mut S, verifier: &Keypair) {
+    let a = s.admin.pubkey();
+    let set = state::verifier_set_pda();
+    if !s.exists(&set) {
+        s.send(
+            "registry init_verifier_set",
+            vec![Instruction {
+                program_id: proof_registry::ID,
+                accounts: proof_registry::accounts::InitVerifierSet { admin: a, config: state::config_pda(), verifier_set: set, system_program: system_program::ID }
+                    .to_account_metas(None),
+                data: proof_registry::instruction::InitVerifierSet { p: VERIFIER_PARAMS }.data(),
+            }],
+            &[],
+        );
+    }
+    s.note("verifier_set", &set);
+    let v = verifier.pubkey();
+    if !s.exists(&state::verifier_pda(&v)) {
+        let have = s.c.account(&v).map(|x| x.lamports).unwrap_or(0);
+        let want = VERIFIER_PARAMS.min_stake + SOL / 10; // stake + challenge bonds and fees
+        if have < want {
+            s.send("fund verifier for its stake", vec![system_instruction::transfer(&a, &v, want - have)], &[]);
+        }
+        s.send("stake our verifier", vec![fp_agent::ix::register_verifier(&v, VERIFIER_PARAMS.min_stake)], &[verifier]);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
@@ -191,8 +223,19 @@ fn main() {
         println!("{}: vault jobs and agent jobs now assigned to {}", args[1], if open { "any bonded prover".to_string() } else { ours.to_string() });
         return;
     }
+    if args.get(1).map(String::as_str) == Some("staked-verifiers") {
+        // Upgrade an existing deployment: create the verifier set and stake our verifier.
+        let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
+        let admin = read_keypair_file(flag("--keypair").expect("--keypair")).expect("keypair");
+        let mut s = S { c: RpcChain::new(&rpc), admin, out: serde_json::Map::new() };
+        let verifier = read_keypair_file("keys/devnet-verifier.json").expect("keys/devnet-verifier.json");
+        staked_verifiers(&mut s, &verifier);
+        let vs = state::verifier_set(&s.c).expect("verifier set");
+        println!("verifier set: {} verifiers, {} lamports staked", vs.count, vs.total_stake);
+        return;
+    }
     if args.get(1).map(String::as_str) != Some("setup") {
-        eprintln!("usage: fp-devnet (setup | open-proving | close-proving) --rpc URL --keypair FILE [--state devnet/devnet.json]");
+        eprintln!("usage: fp-devnet (setup | open-proving | close-proving | staked-verifiers) --rpc URL --keypair FILE [--state devnet/devnet.json]");
         std::process::exit(2);
     }
     let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
@@ -252,17 +295,9 @@ fn main() {
             }],
             &[],
         );
-        s.send(
-            "registry set_committee",
-            vec![Instruction {
-                program_id: reg,
-                accounts: proof_registry::accounts::AdminOnly { admin: a, config }.to_account_metas(None),
-                data: proof_registry::instruction::SetCommittee { members: vec![verifier.pubkey()], threshold: 1 }.data(),
-            }],
-            &[],
-        );
     }
     s.note("config", &config);
+    staked_verifiers(&mut s, &verifier);
 
     let cid = hex32(COMMITMENT);
     let model = pda(&[b"model", &cid], &reg);

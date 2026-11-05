@@ -4,7 +4,7 @@
 //! - [`keeper`]: snapshot each epoch, finalize/expire jobs, settle, void stale epochs, close
 //!   finished jobs to get their rent back.
 //! - [`prover`]: for a job assigned to us, run the model + FlashProve, store the proof, attest.
-//! - [`verifier`]: re-check every attestation; challenge bad ones; vote on challenges if on the committee.
+//! - [`verifier`]: re-check every attestation; challenge bad ones; vote on challenges with its stake; settle its votes.
 //!
 //! Everything talks to the chain through [`Chain`], so the same code runs against an RPC node
 //! (binary, feature `rpc`) and against LiteSVM in tests. Proving, storage and verification are
@@ -35,6 +35,10 @@ pub enum Action {
     Challenge(u64),
     Vote(u64, bool),
     TimeoutChallenge(u64),
+    /// Settled our vote on a finished dispute (reward paid or stake slashed).
+    SettleVote(u64),
+    /// Closed a finished challenge we opened, returning its rent.
+    CloseChallenge(u64),
 }
 
 pub type Result<T> = std::result::Result<T, String>;

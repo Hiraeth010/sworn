@@ -123,7 +123,7 @@ impl Keeper {
 
     /// Close the job of the oldest finished epoch that still has one, so its rent (~0.03 SOL)
     /// comes back to whoever paid for the snapshot. A job left unfinished by a voided epoch is
-    /// finalized or expired first; one under challenge waits for the committee.
+    /// finalized or expired first; one under challenge waits for the verifiers' vote.
     pub fn reclaim(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
         let v = state::vault(c, &self.vault)?;
         let now = c.now();

@@ -160,11 +160,13 @@ pub struct VerifierAgent {
     /// Open challenges against invalid attestations (costs the challenge bond).
     pub challenge: bool,
     verdicts: HashMap<[u8; 32], Verdict>,
+    /// Disputes we voted on or opened, by job index, until our part is settled and closed.
+    pending: Vec<(u64, Pubkey)>,
 }
 
 impl VerifierAgent {
     pub fn new(key: Keypair, vault: Pubkey, verifier: Box<dyn Verifier>, store: Box<dyn ProofStore>, challenge: bool) -> Self {
-        Self { key, vault, kind: state::Requester::Vault, verifier, store, challenge, verdicts: HashMap::new() }
+        Self { key, vault, kind: state::Requester::Vault, verifier, store, challenge, verdicts: HashMap::new(), pending: Vec::new() }
     }
 
     /// Verdict on a job's attestation: request hash, proof availability, proof hash, then the proof itself.
@@ -191,7 +193,44 @@ impl VerifierAgent {
         v
     }
 
+    /// Settle our votes on finished disputes, and close finished challenges we opened.
+    fn settle(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
+        let me = self.key.pubkey();
+        while let Some(&(idx, chk)) = self.pending.first() {
+            let Ok(ch) = state::challenge(c, &chk) else {
+                self.pending.remove(0);
+                continue;
+            };
+            if ch.outcome == proof_registry::outcome::OPEN {
+                return Ok(None);
+            }
+            if c.account(&state::vote_pda(&chk, &me)).is_some() {
+                c.send(vec![ix::settle_vote(&chk, &me)], &[&self.key])?;
+                return Ok(Some(Action::SettleVote(idx)));
+            }
+            if ch.challenger == me && ch.settled == ch.records {
+                self.pending.remove(0);
+                c.send(vec![ix::close_challenge(&chk, &me)], &[&self.key])?;
+                return Ok(Some(Action::CloseChallenge(idx)));
+            }
+            if ch.challenger == me {
+                return Ok(None); // other voters still to settle; anyone may settle them
+            }
+            self.pending.remove(0);
+        }
+        Ok(None)
+    }
+
+    fn track(&mut self, idx: u64, chk: Pubkey) {
+        if !self.pending.iter().any(|(_, k)| *k == chk) {
+            self.pending.push((idx, chk));
+        }
+    }
+
     pub fn tick(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
+        if let Some(a) = self.settle(c)? {
+            return Ok(Some(a));
+        }
         let Some(idx) = state::current_job(c, &self.vault, self.kind)? else { return Ok(None) };
         let job_key = state::job_pda(&self.vault, idx);
         let Ok(job) = state::job(c, &job_key) else { return Ok(None) };
@@ -202,29 +241,33 @@ impl VerifierAgent {
                 let model = state::model(c, &job.model)?;
                 if self.check(&job, &model) == Verdict::Invalid {
                     c.send(vec![ix::challenge(&me, &job_key)], &[&self.key])?;
+                    self.track(idx, state::challenge_pda(&job_key));
                     return Ok(Some(Action::Challenge(idx)));
                 }
             }
             status::CHALLENGED => {
                 let cfg = state::registry_config(c)?;
-                let ch = state::challenge(c, &state::challenge_pda(&job_key))?;
+                let chk = state::challenge_pda(&job_key);
+                let ch = state::challenge(c, &chk)?;
                 if now >= ch.opened_ts + cfg.dispute_secs as i64 {
                     c.send(vec![ix::timeout_challenge(&job_key, &job.prover, &ch.challenger, &job.fee_payer)], &[&self.key])?;
+                    self.track(idx, chk);
                     return Ok(Some(Action::TimeoutChallenge(idx)));
                 }
-                let pos = cfg.committee[..cfg.committee_len as usize].iter().position(|k| *k == me);
-                if let Some(i) = pos {
-                    if ch.voted & (1 << i) == 0 {
-                        let model = state::model(c, &job.model)?;
-                        let valid = match self.check(&job, &model) {
-                            Verdict::Valid => true,
-                            Verdict::Invalid => false,
-                            Verdict::Unknown => return Ok(None),
-                        };
-                        c.send(vec![ix::vote(&me, &job_key, &job.prover, &ch.challenger, &job.fee_payer, valid)], &[&self.key])?;
-                        return Ok(Some(Action::Vote(idx, valid)));
-                    }
+                // Vote once, if we are an active verifier whose stake predates the challenge.
+                let Ok(v) = state::verifier(c, &me) else { return Ok(None) };
+                if v.unbond_at != 0 || v.stake == 0 || v.since >= ch.opened_ts || c.account(&state::vote_pda(&chk, &me)).is_some() {
+                    return Ok(None);
                 }
+                let model = state::model(c, &job.model)?;
+                let valid = match self.check(&job, &model) {
+                    Verdict::Valid => true,
+                    Verdict::Invalid => false,
+                    Verdict::Unknown => return Ok(None),
+                };
+                c.send(vec![ix::vote(&me, &job_key, &job.prover, &ch.challenger, &job.fee_payer, valid)], &[&self.key])?;
+                self.track(idx, chk);
+                return Ok(Some(Action::Vote(idx, valid)));
             }
             _ => {}
         }
