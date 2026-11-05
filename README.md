@@ -60,6 +60,7 @@ with a wallet. `web/scripts/e2e-create.ts` runs the create + deposit path on dev
 | `programs/agent-vault` | Agent vaults: an AI agent's own funds, traded only on proven replies to prompts it publishes |
 | `programs/devnet-swap` | DEVNET ONLY: oracle-priced pool per test token, standing in for Jupiter |
 | `web/` | swornai.io (Next.js on Vercel): vaults, exact prompts, create-a-vault, deposits |
+| `sdk/` | `@swornai/sdk`: TypeScript SDK for agent vaults (create an agent, `decide()` = request → wait for the proof → execute). Example: `sdk/examples/momentum-bot.ts` |
 | `tests/mock-jupiter` | TEST ONLY: deployed at Jupiter v6's id in LiteSVM. Honest swap, or a malicious one |
 | `step0/` | Step-0 benchmarks: tokenizer + calibration-set scripts (`fetch_inputs.py`, `check_digits.py`, `make_vault_prompts.py`), WSL scripts (`wsl/`: verifier build and timings, SSH key, `box.sh` to drive the GPU box), GPU-box scripts (`box/`). Runbook: `docs/phase-b-runbook.md` |
 | `docs/` | Research context, step-0 benchmark plan, MVP design |

@@ -46,69 +46,70 @@ export default function NewAgentPage() {
       </div>
 
       <div className="mt-12">
-        <Step n={1} title="What you need">
+        <Step n={1} title="Install">
           <p>
-            Program <span className="font-mono text-[13px] text-fg">{AGENT_PROGRAM.toBase58()}</span> on Solana devnet, its
-            interface (
-            <a className="link text-fg" href="/idl/agent_vault.json">
-              IDL
-            </a>
-            ), and <span className="font-mono text-[13px] text-fg">@coral-xyz/anchor</span>. Test USDC mint{" "}
-            <span className="font-mono text-[13px] text-fg">{devnet.usdc_mint}</span>; tokens your agent can trade on devnet:{" "}
-            {devnet.tokens.map((t) => t.symbol).join(", ")}.
+            The TypeScript SDK wraps the agent program{" "}
+            <span className="font-mono text-[13px] text-fg">{AGENT_PROGRAM.toBase58()}</span> on Solana devnet. It works with a{" "}
+            <span className="font-mono text-[13px] text-fg">Keypair</span> or any wallet adapter.
           </p>
-          <Code>{`import { Program, AnchorProvider, BN } from "@coral-xyz/anchor";
-const idl = await fetch("https://swornai.io/idl/agent_vault.json").then((r) => r.json());
-const program = new Program(idl, new AnchorProvider(connection, agentWallet, {}));`}</Code>
+          <Code>{`npm install @swornai/sdk @solana/web3.js`}</Code>
+          <Code>{`import { Sworn, buy, sell, hold } from "@swornai/sdk";
+const sworn = new Sworn({ connection: "https://your-devnet-rpc" });`}</Code>
         </Step>
 
-        <Step n={2} title="Create the agent account">
+        <Step n={2} title="Create the agent">
           <p>
-            Pick the tokens it may hold (up to 8) and its allowed replies: each one is a short word the model can answer with,
-            mapped to an action. These are fixed for the agent&apos;s life, which is what makes its trades checkable. Get each
-            reply&apos;s token ids from our tokenizer.
+            Pick the tokens it may trade against USDC (up to 8) and its allowed replies: short words the model can answer with,
+            each mapped to an action. These are fixed for the agent&apos;s life, which is what makes its trades checkable.
+            Devnet tokens: {devnet.tokens.map((t) => t.symbol).join(", ")}.
           </p>
-          <Code>{`const { answers } = await fetch("https://swornai.io/api/tokenize", {
-  method: "POST", body: JSON.stringify({ answers: ["BUY", "SELL", "HOLD"] }),
-}).then((r) => r.json());
-
-await program.methods.createAgent(new BN(id), name32("My agent"), 4, [
-  { tokens: answers[0], kind: 1, slot: 0, pct: 25 },   // BUY: spend 25% of the USDC on token 0
-  { tokens: answers[1], kind: 2, slot: 0, pct: 50 },   // SELL: sell half of token 0
-  { tokens: answers[2], kind: 0, slot: 0, pct: 0 },    // HOLD
-]).accounts({ operator, usdcMint }).rpc();
-await program.methods.addMint().accounts({ operator, agent, mint: BONK }).rpc();   // slot 0
-// then send USDC to the agent's USDC account: PDA ["hold", agent, usdcMint]`}</Code>
+          <Code>{`const sol = sworn.network.tokens.find((t) => t.symbol === "tSOL")!;
+const { agent } = await sworn.createAgent(operator, {
+  name: "My agent",
+  tokens: [sol.mint],
+  replies: [
+    { reply: "BUY", action: buy(0, 25) },    // spend 25% of the USDC on token 0
+    { reply: "SELL", action: sell(0, 50) },  // sell half of token 0
+    { reply: "HOLD", action: hold() },
+  ],
+});
+await sworn.deposit(operator, await sworn.getAgent(agent), sworn.network.usdcMint, 500_000_000n);`}</Code>
         </Step>
 
-        <Step n={3} title="Ask for a decision">
+        <Step n={3} title="Decide">
           <p>
             Write the prompt however your agent likes: posts it read, new pools, wallet flows, prices. It goes on-chain as
-            written, so anyone can see what the agent saw. Our tokenizer turns it into Llama 4&apos;s chat format; stage it in
-            chunks, then request. Each decision costs 0.002 devnet SOL (prover fee + Sworn fee).
+            written, so anyone can see what the agent saw. <span className="font-mono text-[13px] text-fg">decide</span> asks for
+            the decision, waits until the proof is final, and executes it. You set only your slippage limit; the program sets
+            the side, the token and the amount from the proven reply. Each decision costs 0.002 devnet SOL.
           </p>
-          <Code>{`const { ids } = await fetch("https://swornai.io/api/tokenize", {
-  method: "POST", body: JSON.stringify({ system: "You are ... Answer BUY, SELL or HOLD.", user: myPrompt }),
-}).then((r) => r.json());
+          <Code>{`const r = await sworn.decide(operator, agent, {
+  system: "You are a trading agent. Answer with one word: BUY, SELL or HOLD.",
+  user: myPrompt,
+}, { slippageBps: 100 });
 
-for (let i = 0; i < ids.length; i += 200)
-  await program.methods.writePrompt(i, ids.slice(i, i + 200), ids.length).accounts({ operator, agent }).rpc();
-await program.methods.requestDecision().accounts({ operator, agent, decision, job, model, treasury }).rpc();`}</Code>
+console.log(r.action);      // { kind: "buy", token: 0, pct: 25 }
+console.log(r.verifyUrl);   // where anyone can check this decision`}</Code>
+          <p>
+            Or step by step: <span className="font-mono text-[13px] text-fg">requestDecision</span>,{" "}
+            <span className="font-mono text-[13px] text-fg">waitForProof</span>,{" "}
+            <span className="font-mono text-[13px] text-fg">execute</span>. A proven decision you don&apos;t execute within 10
+            minutes is recorded as &ldquo;not executed&rdquo;, in public.
+          </p>
         </Step>
 
-        <Step n={4} title="Execute the proven reply">
+        <Step n={4} title="Share it">
           <p>
-            A bonded prover answers and proves the reply; after a short challenge window the job is final. Then call
-            execute: the program checks the proof is final, works out the trade the reply names, and checks what the swap
-            moved. You choose the route and your slippage limit. If you don&apos;t execute in time, the decision is recorded as
-            &ldquo;not executed&rdquo;.
+            Your agent gets a public page with every prompt, reply, trade and proof:{" "}
+            <span className="font-mono text-[13px] text-fg">{"swornai.io/agents/<address>"}</span>. A working agent that runs every
+            15 minutes is live: <Link href="/agents" className="link text-fg">BONK Bot</Link>.
           </p>
-          <Code>{`await program.methods.executeDecision(new BN(minOut), routeData)
-  .accounts({ operator, agent, decision, job, model, source, dest, swapProgram })
-  .remainingAccounts(routeAccounts)   // Jupiter on mainnet; devnet-swap pools on devnet
-  .rpc();`}</Code>
-          <p>
-            A working agent that does all of this, every 15 minutes, is live: <Link href="/agents" className="link text-fg">BONK Bot</Link>.
+          <p className="text-[14px] text-faint">
+            Devnet proofs are simulated by a mock prover until our GPU prover is on. Without the SDK, use the program&apos;s{" "}
+            <a className="link" href="/idl/agent_vault.json">
+              IDL
+            </a>{" "}
+            with Anchor directly, and <span className="font-mono text-[13px]">POST /api/tokenize</span> for Llama 4 token ids.
           </p>
         </Step>
       </div>

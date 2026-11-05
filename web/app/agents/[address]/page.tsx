@@ -19,14 +19,20 @@ const stateText: Record<DecisionView["state"], string> = {
   skipped: "not executed",
 };
 
+/** Token amounts: whole units for big numbers, more digits for pricey tokens like SOL or BTC. */
+function amt(x: number): string {
+  const digits = x >= 1000 ? 0 : x >= 1 ? 4 : 6;
+  return x.toLocaleString("en-US", { maximumFractionDigits: digits });
+}
+
 function tradeText(d: DecisionView, mints: string[]) {
   if (d.state !== "executed") return "";
   const t = tokenByMint(mints[d.slot] ?? "");
   const dec = t?.decimals ?? 0;
   const sym = t?.symbol ?? "token";
   return d.kind === KIND.BUY
-    ? `${units(d.spent, 6).toFixed(2)} USDC → ${units(d.received, dec).toLocaleString("en-US", { maximumFractionDigits: 0 })} ${sym}`
-    : `${units(d.spent, dec).toLocaleString("en-US", { maximumFractionDigits: 0 })} ${sym} → ${units(d.received, 6).toFixed(2)} USDC`;
+    ? `${units(d.spent, 6).toFixed(2)} USDC → ${amt(units(d.received, dec))} ${sym}`
+    : `${amt(units(d.spent, dec))} ${sym} → ${units(d.received, 6).toFixed(2)} USDC`;
 }
 
 function ProofCell({ d }: { d: DecisionView }) {
@@ -60,7 +66,7 @@ async function AgentView({ params }: { params: Promise<{ address: string }> }) {
       <dl className="mt-8 grid grid-cols-2 gap-y-6 border-y border-line py-6 sm:grid-cols-4">
         {[
           ["Value", usd(a.valueUsd)],
-          ["Holding", a.holdings.map((h) => `${h.amount.toLocaleString("en-US", { maximumFractionDigits: h.symbol === "tUSDC" ? 2 : 0 })} ${h.symbol}`).join(" · ")],
+          ["Holding", a.holdings.map((h) => `${h.symbol === "tUSDC" ? h.amount.toFixed(2) : amt(h.amount)} ${h.symbol}`).join(" · ")],
           ["Decisions", String(a.nextDecision)],
           ["Executed trades", String(a.executed)],
         ].map(([k, v]) => (
