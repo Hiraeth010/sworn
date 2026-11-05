@@ -10,12 +10,12 @@ const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"]
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://swornai.io"),
-  title: { default: "Sworn", template: "%s · Sworn" },
+  title: { default: "Sworn — AI decisions. A trail you can inspect.", template: "%s · Sworn" },
   description:
-    "Write a trading strategy in plain English. An AI runs it on Solana, and every decision comes with a proof of which model made it.",
+    "Explore AI trading vaults on Solana devnet. Write a strategy in plain English and inspect the prompt, model commitment, proof status, and execution record.",
   openGraph: {
     title: "Sworn",
-    description: "Write a strategy in plain English. An AI runs it on Solana, with a proof behind every decision.",
+    description: "AI trading vaults with inspectable decisions. Explore prompts, model commitments, proof status, and execution on Solana devnet.",
     url: "https://swornai.io",
     siteName: "Sworn",
   },

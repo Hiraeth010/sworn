@@ -1,31 +1,36 @@
 import Link from "next/link";
 import { Wordmark } from "./nav";
+import styles from "./navigation.module.css";
 
 export function Footer() {
   return (
-    <footer className="border-t border-line">
-      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm text-faint sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <Wordmark className="text-muted" />
-        <div className="flex flex-wrap gap-x-6 gap-y-2">
-          <Link href="/vaults" className="hover:text-fg">
-            Vaults
-          </Link>
-          <Link href="/create" className="hover:text-fg">
-            Create a vault
-          </Link>
-          <Link href="/agents" className="hover:text-fg">
-            Agents
-          </Link>
-          <Link href="/verify" className="hover:text-fg">
-            Check a proof
-          </Link>
-          <Link href="/provers" className="hover:text-fg">
-            Run a prover
-          </Link>
-          <Link href="/status" className="hover:text-fg">
-            Status
-          </Link>
-          <span>Running on Solana devnet</span>
+    <footer className={styles.footer}>
+      <div className={styles.footerInner}>
+        <div className={styles.footerTop}>
+          <div className={styles.footerBrand}>
+            <Link href="/" aria-label="Sworn home" className={styles.homeLink}>
+              <Wordmark />
+            </Link>
+            <p>AI decisions.<br />An open record.</p>
+          </div>
+          <nav className={styles.footerColumn} aria-label="Product">
+            <h2>Explore</h2>
+            <Link href="/vaults">Browse vaults</Link>
+            <Link href="/create">Create a vault</Link>
+            <Link href="/agents">Agents</Link>
+          </nav>
+          <nav className={styles.footerColumn} aria-label="Protocol resources">
+            <h2>Under the hood</h2>
+            <Link href="/#how-it-works">How it works</Link>
+            <Link href="/verify">Check a proof</Link>
+            <Link href="/provers">Run a prover</Link>
+            <Link href="/status">Network status</Link>
+          </nav>
+        </div>
+        <div className={styles.footerBottom}>
+          <span className={styles.networkLabel}><span aria-hidden="true" />Solana devnet</span>
+          <p>Test tokens. Proof status shown per epoch.</p>
+          <Link href="/#proof">What the proof covers <span aria-hidden="true">↗</span></Link>
         </div>
       </div>
     </footer>

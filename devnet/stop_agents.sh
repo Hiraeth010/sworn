@@ -7,5 +7,7 @@ for f in devnet/logs/{keeper,prover,verifier,agent-bot}.pid; do
 done
 # Anything left from older, unsupervised runs.
 taskkill //F //IM fp-agent.exe >/dev/null 2>&1 || true
-pkill -f "agent-bot.ts" 2>/dev/null || true
+# BONK Bot copies (Windows node processes that pkill can't see): end each one's supervisor loop
+# (the parent of its npx process) together with the bot, so nothing restarts it.
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { \$_.CommandLine -match 'npx-cli' -and \$_.CommandLine -match 'agent-bot.ts' } | ForEach-Object { taskkill /PID \$_.ParentProcessId /T /F | Out-Null }" 2>/dev/null || true
 echo "stopped"

@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
   turbopack: {
     rules: {
       "*.css": {
+        // Preserve native CSS Module class exports; only global CSS needs Tailwind.
+        condition: { not: { path: "**/*.module.css" } },
         loaders: ["@tailwindcss/turbopack"],
         as: "*.css",
       },

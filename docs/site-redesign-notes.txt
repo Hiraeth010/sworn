@@ -1,0 +1,54 @@
+SWORN REDESIGN
+Preview: https://sworn-dx7uqfomn-hiraeth010s-projects.vercel.app/
+Vercel project: sworn
+Environment: Production
+Live site: https://swornai.io/
+Production deployment: dpl_PzNhRmNbxHYFPUW3XbZJyeKL8qai
+Previous production deployment: dpl_3ugAiP6v7Exqd7vRhHcHod76eV1q
+Local source commit: 6df5a61
+Framework: Next.js 16.4.5 / React 19.3 / Tailwind 4
+
+Design: Original midnight-blue landscape, centered typography, periwinkle accents,
+unnumbered sections, live devnet vault console, responsive navigation, expandable
+proof details and measurements. Inspired by the design direction of signetai.sh.
+
+Validation: Next.js production build and TypeScript passed. Browser checks passed
+at 375, 768 and 1440 pixels without horizontal overflow. Checked mobile navigation,
+Escape dismissal, wallet picker opening, proof disclosures, exact prompt disclosure,
+benchmark disclosure, and routes /vaults, /create, /agents, /verify, /status.
+No browser runtime errors in those checks. No wallet transactions were submitted.
+
+Existing chain reads, APIs, wallet logic and verification assets were preserved.
+Proof status is based on the epoch record. Hardware results are attributed to the
+Sworn team's existing report, not independently benchmarked in this redesign.
+
+To run locally: npm ci, then npm run dev. For production build: npm run build.
+This source archive excludes node_modules, .next, .git and credentials.
+A private RPC endpoint may be configured with SOLANA_RPC; the existing public
+Solana devnet endpoint is the default. Do not store private values in source.
+
+Artwork: Generated with the built-in image_gen tool. Final served asset:
+public/images/sworn-landscape.webp (117,212 bytes, 1672 x 941).
+Original generated PNG is retained in the working source folder.
+Final generation prompt:
+Generated with the built-in image_gen tool. Original background asset for Sworn's redesigned homepage.
+
+Use case: stylized-concept. Asset type: full-width background image for a sophisticated developer website, no UI included. Create an original cinematic night landscape of an immense alpine canyon: dark rocky mountain faces rise on the outer left and right, layered distant ridges descend into low mist, sparse pine silhouettes near the bottom edge. Midnight navy and almost-black teal palette, restrained lavender-blue moonlight grazes rock textures at the outer edges. Subtle fine engraving and stippled film-grain texture, atmospheric, understated, premium editorial art. Wide 16:9 landscape composition. The central 65 percent should be quiet, dark, and low contrast so large light-colored website headline text can be laid over it; detailed terrain mainly along the left and right edges and lower third. No visible moon, no bright sky, no obvious focal object in the center. No people, buildings, text, letters, logos, watermark, interface, charts, or frames. Opaque background.
+
+Selected image: work/sworn/public/images/sworn-landscape.png
+Visual QA: original midnight-blue mountain valley, lavender-lit ridges at the edges, ample quiet central space, no text/logos/UI. Dimensions: 1672 x 941 pixels.
+
+Revision: Removed decorative section labels, step counters, and proof-row numbers.
+
+Brand revision: User-selected staggered S, composed of 13 circles. Original native
+SVG geometry is used in the shared header/footer and public/brand/sworn-mark.svg.
+Favicon includes 16, 32, 48, 64, 128 and 256 pixel versions on a navy background.
+The logo was checked visually at small sizes. Remote Vercel build passed.
+Desktop 1440px and mobile 375px checks passed: square logo proportions, no overflow,
+matching favicon response, downloadable vector, no browser runtime errors, and
+no decorative numbered section labels.
+
+Production release: Published the same source as the tested preview, with a
+production build, on user request. Verified live desktop and mobile layouts,
+header/footer logos, favicon bytes, SVG asset, wallet picker, proof disclosure,
+mobile menu opening and Escape dismissal. No runtime errors in browser checks.

@@ -14,7 +14,7 @@ function Code({ children }: { children: string }) {
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
-    <section className="grid gap-4 border-t border-line py-10 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] lg:gap-12">
+    <section className="grid grid-cols-[minmax(0,1fr)] gap-4 border-t border-line py-10 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] lg:gap-12">
       <div>
         <div className="font-mono text-[13px] text-faint">{n}</div>
         <h2 className="mt-1 text-[22px] font-semibold tracking-[-0.02em]">{title}</h2>
