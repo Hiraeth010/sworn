@@ -8,11 +8,13 @@ Status: **MVP scaffold, tested in LiteSVM; FlashProve proven on real hardware.**
 to end against a mock Jupiter and faked Pyth accounts. Step 0 on a rented H100 passed every
 benchmark: the published Maverick commitment reproduced, the integer model answered 50/50 vault
 prompts in format, and 25/25 vault decisions were proved and verified ([docs/phase-b-results.md](docs/phase-b-results.md)).
-**Live on devnet** (2026-11-04): all three programs deployed, vault `9HnrXi6S2AzL9xTXauskNfrffCTJcqhhBWMWkDRBNXQ`
-(addresses in `devnet/devnet.json`). Epoch 7 ran the whole loop with the agents (snapshot from live Pyth →
-mock-proof attest → challenge window → finalize → settle → execute through devnet-swap): 100 test USDC →
-80 USDC + 0.2140 SOL. Proofs on devnet are mock until a GPU prover is attached. `fp-devnet setup` builds it
-all; `devnet/run_agents.sh` runs the agents.
+**Live on devnet** (2026-11-04): all three programs deployed, vault 2 `Hni9uuLCCzNDMqMVaKn4BgFfcQGxsAYkmEVnFj2rLfw6`
+(addresses in `devnet/devnet.json`). The agents run the whole loop (snapshot from live Pyth → mock-proof
+attest → challenge window → finalize → settle → execute through devnet-swap): vault 2's first epoch turned
+100 test USDC into 80 USDC + 0.2087 SOL. Proofs on devnet are mock until a GPU prover is attached.
+Vault 1 (`devnet/devnet-vault1.json`) traded 51 of 57 epochs. Its 240 s snapshot window was shorter
+than devnet Pyth's ~306 s update interval, so 3-4 epochs in every 17 had no price in the window; vault 2
+uses 450 s. `fp-devnet setup` builds it all; `devnet/run_agents.sh` runs the agents.
 
 ## Layout
 
