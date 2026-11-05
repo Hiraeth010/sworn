@@ -185,12 +185,24 @@ export class Sworn {
       } else {
         signed = await signer.signTransaction(tx);
       }
-      const sig = await this.connection.sendRawTransaction(signed.serialize(), { preflightCommitment: "confirmed" });
-      const res = await this.connection.confirmTransaction({ signature: sig, blockhash, lastValidBlockHeight }, "confirmed");
-      if (res.value.err) throw new SwornError(`transaction ${sig} failed: ${JSON.stringify(res.value.err)}`);
+      const raw = signed.serialize();
+      const sig = await this.connection.sendRawTransaction(raw, { preflightCommitment: "confirmed" });
+      await this.confirm(sig, raw, lastValidBlockHeight);
       sigs.push(sig);
     }
     return sigs;
+  }
+
+  /** Confirm by polling (no websocket: public RPCs rate-limit those), resending until it lands or expires. */
+  private async confirm(sig: string, raw: Uint8Array, lastValidBlockHeight: number): Promise<void> {
+    for (let i = 0; ; i++) {
+      await new Promise((r) => setTimeout(r, 1_500));
+      const st = (await this.connection.getSignatureStatuses([sig])).value[0];
+      if (st?.err) throw new SwornError(`transaction ${sig} failed: ${JSON.stringify(st.err)}`);
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return;
+      if ((await this.connection.getBlockHeight("confirmed")) > lastValidBlockHeight) throw new SwornError(`transaction ${sig} expired before it landed`);
+      if (i % 4 === 3) await this.connection.sendRawTransaction(raw, { skipPreflight: true }).catch(() => {});
+    }
   }
 
   private async agentConfig(): Promise<{ model: PublicKey; treasury: PublicKey }> {
