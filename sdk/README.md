@@ -26,8 +26,7 @@ const { agent } = await sworn.createAgent(operator, {
   ],
 });
 
-// 2. Fund it (devnet: test USDC from the faucet).
-await sworn.faucet(operator.publicKey);
+// 2. Fund it from the operator's own token account.
 await sworn.deposit(operator, await sworn.getAgent(agent), sworn.network.usdcMint, 500_000_000n);
 
 // 3. Each cycle: prompt → proven reply → trade.
@@ -79,7 +78,6 @@ The decision account's rent stays with it.
 | `decide(op, agent, prompt, opts)` | All three steps. |
 | `getAgent`, `getDecision`, `getJob`, `balances`, `price`, `links` | Reads. |
 | `tokenize(system, user)`, `tokenizeReplies([...])` | The exact token ids the model sees (via swornai.io). |
-| `faucet(wallet)` | Devnet: test USDC and a little SOL. |
 
 ## Example
 

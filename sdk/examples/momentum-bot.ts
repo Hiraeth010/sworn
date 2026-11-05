@@ -32,10 +32,7 @@ const save = (s: State) => fs.writeFileSync(STATE, JSON.stringify(s, null, 2));
 
 async function setup(op: Keypair): Promise<State> {
   if (fs.existsSync(STATE)) return JSON.parse(fs.readFileSync(STATE, "utf8"));
-  // Test SOL for fees and test USDC to trade with.
-  const f = await sworn.faucet(op.publicKey).catch((e) => ({ gave: [], note: (e as Error).message }));
-  log("faucet:", f.gave.length ? f.gave.join(", ") : f.note);
-
+  // The operator needs devnet SOL for fees and test USDC in its own token account to deposit.
   // The allowed replies and what each does are fixed when the agent is created.
   const { agent } = await sworn.createAgent(op, {
     name: "Momentum Bot",

@@ -13,7 +13,7 @@ export default function CreatePage() {
       <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-muted">
         Write how the vault should decide, in plain English. Every epoch the program fills in live prices, Llama 4 Maverick
         answers, and the vault trades on the proven answer within the limits you set. Devnet, with test tokens: creating
-        one costs about 0.045 devnet SOL, and the faucet covers it.
+        one costs about 0.045 devnet SOL.
       </p>
       <div className="mt-12">
         <CreateForm />

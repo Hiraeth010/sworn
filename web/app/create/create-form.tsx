@@ -152,20 +152,13 @@ export function CreateForm() {
     cap !== "" && !(n(cap) >= 10) && "Cap must be at least $10, or empty for none.",
   ].filter(Boolean) as string[];
 
-  async function faucet() {
-    if (!publicKey) return;
-    setStatus({ text: "Asking the faucet…" });
-    const r = await fetch("/api/faucet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: publicKey.toBase58() }) }).then((r) => r.json());
-    setStatus(r.error ? { text: r.error, err: true } : { text: r.gave?.length ? `Sent ${r.gave.join(" and ")}.` : r.note, sig: r.signature });
-  }
-
   async function create() {
     if (!publicKey || !signAllTransactions || !check?.ok) return;
     setBusy(true);
     try {
       const sol = await connection.getBalance(publicKey);
       if (sol < 0.045 * LAMPORTS_PER_SOL) {
-        setStatus({ text: "Creating a vault needs about 0.045 devnet SOL for account rent. Use “Get test funds” first.", err: true });
+        setStatus({ text: "Creating a vault needs about 0.045 devnet SOL for account rent.", err: true });
         return;
       }
       const { vault, txs } = await buildCreateVault(
@@ -340,9 +333,6 @@ export function CreateForm() {
                 className="rounded bg-fg px-4 py-2.5 text-[15px] font-medium text-bg hover:bg-paper disabled:opacity-40"
               >
                 Create vault
-              </button>
-              <button onClick={faucet} className="link text-[13px] text-muted">
-                Get test funds
               </button>
             </>
           ) : (

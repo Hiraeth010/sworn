@@ -77,19 +77,6 @@ export function VaultActions(p: Props) {
     }
   }
 
-  async function faucet() {
-    if (!publicKey) return;
-    setBusy(true);
-    setMsg({ text: "Asking the faucet…" });
-    try {
-      const r = await fetch("/api/faucet", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: publicKey.toBase58() }) }).then((r) => r.json());
-      setMsg(r.error ? { text: r.error, err: true } : { text: r.gave?.length ? `Sent ${r.gave.join(" and ")}.` : r.note, sig: r.signature });
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const amt = Number(amount);
   const first = p.supply === 0;
   const depositProblem =
@@ -126,11 +113,6 @@ export function VaultActions(p: Props) {
             <div>
               <dt className="text-[12px] text-faint">Your tUSDC</dt>
               <dd className="font-mono">{usdc === null ? "…" : usdc.toLocaleString("en-US", { maximumFractionDigits: 2 })}</dd>
-            </div>
-            <div className="flex items-end">
-              <button onClick={faucet} disabled={busy} className="link text-[13px] text-muted hover:text-fg disabled:opacity-50">
-                Get test tUSDC
-              </button>
             </div>
           </dl>
 
@@ -178,7 +160,7 @@ export function VaultActions(p: Props) {
           )}
         </>
       ) : (
-        <p className="mt-3 text-[14px] leading-relaxed text-muted">Connect a Solana wallet set to devnet to deposit test USDC. There&apos;s a faucet once you&apos;re connected.</p>
+        <p className="mt-3 text-[14px] leading-relaxed text-muted">Connect a Solana wallet set to devnet to deposit test USDC.</p>
       )}
     </div>
   );

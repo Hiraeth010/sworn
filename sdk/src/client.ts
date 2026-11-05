@@ -113,12 +113,6 @@ export class Sworn {
     return (await this.api<{ answers: number[][] }>("/api/tokenize", { answers: replies })).answers;
   }
 
-  /** Devnet only: test USDC and a little SOL for `wallet` from the Sworn faucet (once a minute). */
-  async faucet(wallet: PublicKey | string): Promise<{ gave: string[]; signature?: string; note?: string }> {
-    if (this.network.name !== "devnet") throw new SwornError("the faucet is devnet only");
-    return this.api("/api/faucet", { wallet: new PublicKey(wallet).toBase58() });
-  }
-
   // ---------------- reading ----------------
 
   async getAgent(agent: PublicKey | string): Promise<AgentInfo> {

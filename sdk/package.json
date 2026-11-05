@@ -1,6 +1,6 @@
 {
   "name": "@swornai/sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Run an AI agent on Solana whose every trade is a proven reply of a committed model (Llama 4 Maverick, FlashProve).",
   "type": "module",
   "main": "dist/index.js",
