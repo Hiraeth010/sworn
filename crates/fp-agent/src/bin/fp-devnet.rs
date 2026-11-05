@@ -29,7 +29,11 @@ const COMMITMENT: &str = "c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded32
 /// Pyth SOL/USD, sponsored push feed (same address on mainnet and devnet).
 const PYTH_SOL_USD: &str = "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE";
 const ENDS: [u32; 4] = [200_008, 200_007, 200_001, 0];
-const VAULT_ID: u64 = 1;
+/// Vault 1 had a 240 s snapshot window. Devnet Pyth updates come every ~306 s and drift ~18 s per
+/// 900 s epoch against the epoch start, so 3-4 epochs in every 17 had no update in the window and
+/// were skipped. Vault 2 uses a window longer than the update interval, so every epoch gets one.
+const DEFAULT_VAULT_ID: u64 = 2;
+const SNAPSHOT_WINDOW_SECS: u32 = 450;
 const TEMPLATE_VERSION: u16 = 1;
 
 fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
@@ -86,12 +90,13 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     if args.get(1).map(String::as_str) != Some("setup") {
-        eprintln!("usage: fp-devnet setup --rpc URL --keypair FILE [--state devnet/devnet.json]");
+        eprintln!("usage: fp-devnet setup --rpc URL --keypair FILE [--state devnet/devnet.json] [--vault-id N]");
         std::process::exit(2);
     }
     let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
     let state_path = flag("--state").unwrap_or_else(|| "devnet/devnet.json".into());
     let admin = read_keypair_file(flag("--keypair").expect("--keypair")).expect("keypair");
+    let vault_id: u64 = flag("--vault-id").map(|v| v.parse().expect("--vault-id")).unwrap_or(DEFAULT_VAULT_ID);
     let mut s = S { c: RpcChain::new(&rpc), admin, out: BTreeMap::new() };
     let a = s.admin.pubkey();
     let (reg, vlt, swp) = (proof_registry::ID, proven_vault::ID, fp_agent::keeper::DEVNET_SWAP);
@@ -100,6 +105,7 @@ fn main() {
         s.note(n, &p);
     }
     s.note("admin", &a);
+    s.out.insert("vault_id".into(), vault_id.to_string());
     println!("admin {a}");
 
     let prover = key_or_new("keys/devnet-prover.json");
@@ -264,14 +270,14 @@ fn main() {
     s.note("pool_wsol", &pool_wsol);
 
     // --- vault ---
-    let vault = pda(&[b"vault", a.as_ref(), &VAULT_ID.to_le_bytes()], &vlt);
+    let vault = pda(&[b"vault", a.as_ref(), &vault_id.to_le_bytes()], &vlt);
     let share_mint = pda(&[b"shares", vault.as_ref()], &vlt);
     let dead_shares = pda(&[b"dead", vault.as_ref()], &vlt);
     let usdc_vault = pda(&[b"usdc", vault.as_ref()], &vlt);
     let sol_vault = pda(&[b"wsol", vault.as_ref()], &vlt);
     if !s.exists(&vault) {
         s.send(
-            "vault init_vault (15-minute epochs)",
+            &format!("vault {vault_id} init_vault (15-minute epochs, {SNAPSHOT_WINDOW_SECS} s snapshot window)"),
             vec![Instruction {
                 program_id: vlt,
                 accounts: proven_vault::accounts::InitVault {
@@ -292,12 +298,12 @@ fn main() {
                 }
                 .to_account_metas(None),
                 data: proven_vault::instruction::InitVault {
-                    vault_id: VAULT_ID,
+                    vault_id,
                     p: proven_vault::state::VaultParams {
                         pyth_feed_id: feed_id,
                         prover: prover.pubkey(),
                         epoch_secs: 900,
-                        snapshot_window_secs: 240,
+                        snapshot_window_secs: SNAPSHOT_WINDOW_SECS,
                         attest_secs: 600,
                         execute_secs: 600,
                         timelock_secs: 1_800,
