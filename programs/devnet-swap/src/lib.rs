@@ -1,9 +1,9 @@
-//! DEVNET ONLY. A SOL/USDC pool that swaps at the live Pyth price minus a spread, so the vault can
-//! trade on devnet, where Jupiter doesn't exist. proven-vault built with `--features devnet` calls
+//! DEVNET ONLY. A token/USDC pool that swaps at the live Pyth price minus a spread, so vaults can
+//! trade on devnet, where Jupiter doesn't exist. One pool per base token (PDA ["pool2", usdc, base]). proven-vault built with `--features devnet` calls
 //! this program in `execute` instead of Jupiter, with the same post-trade checks.
 //!
-//! `swap(amount_in, min_out)`: the direction follows the mint of `user_in`. USDC in buys wSOL at
-//! price × (1 + spread); wSOL in sells for USDC at price × (1 − spread). The pool's owner refills it.
+//! `swap(amount_in, min_out)`: the direction follows the mint of `user_in`. USDC in buys the base
+//! token at price × (1 + spread); base in sells for USDC at price × (1 − spread). The owner refills it.
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::pubkey;
@@ -25,6 +25,7 @@ pub mod devnet_swap {
         p.admin = ctx.accounts.admin.key();
         p.usdc_mint = ctx.accounts.usdc_mint.key();
         p.wsol_mint = ctx.accounts.wsol_mint.key();
+        p.base_decimals = ctx.accounts.wsol_mint.decimals;
         p.pool_usdc = ctx.accounts.pool_usdc.key();
         p.pool_wsol = ctx.accounts.pool_wsol.key();
         p.price_update = ctx.accounts.price_update.key();
@@ -51,7 +52,7 @@ pub mod devnet_swap {
         require_keys_eq!(ctx.accounts.pool_out.key(), pool_out, SwapError::WrongPoolAccount);
 
         let keep = 10_000 - p.spread_bps as u64;
-        let fair = if usdc_in { math::lamports_for_usd(amount_in, price) } else { math::sol_value_micro(amount_in, price) };
+        let fair = if usdc_in { math::base_for_usd(amount_in, p.base_decimals, price) } else { math::base_value_micro(amount_in, p.base_decimals, price) };
         let out = ((fair as u128 * keep as u128) / 10_000) as u64;
         require!(out > 0 && out >= min_out, SwapError::BelowMinOut);
         require!(ctx.accounts.pool_out.amount >= out, SwapError::PoolEmpty);
@@ -61,7 +62,7 @@ pub mod devnet_swap {
             CpiContext::new(t.clone(), Transfer { from: ctx.accounts.user_in.to_account_info(), to: ctx.accounts.pool_in.to_account_info(), authority: ctx.accounts.user.to_account_info() }),
             amount_in,
         )?;
-        let seeds: &[&[u8]] = &[b"pool", p.usdc_mint.as_ref(), p.wsol_mint.as_ref(), &[p.bump]];
+        let seeds: &[&[u8]] = &[b"pool2", p.usdc_mint.as_ref(), p.wsol_mint.as_ref(), &[p.bump]];
         token::transfer(
             CpiContext::new_with_signer(t, Transfer { from: ctx.accounts.pool_out.to_account_info(), to: ctx.accounts.user_out.to_account_info(), authority: ctx.accounts.pool.to_account_info() }, &[seeds]),
             out,
@@ -73,7 +74,7 @@ pub mod devnet_swap {
     /// Pool owner takes liquidity back (devnet SOL is scarce).
     pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
         let p = &ctx.accounts.pool;
-        let seeds: &[&[u8]] = &[b"pool", p.usdc_mint.as_ref(), p.wsol_mint.as_ref(), &[p.bump]];
+        let seeds: &[&[u8]] = &[b"pool2", p.usdc_mint.as_ref(), p.wsol_mint.as_ref(), &[p.bump]];
         token::transfer(
             CpiContext::new_with_signer(ctx.accounts.token_program.to_account_info(), Transfer { from: ctx.accounts.from.to_account_info(), to: ctx.accounts.to.to_account_info(), authority: ctx.accounts.pool.to_account_info() }, &[seeds]),
             amount,
@@ -81,7 +82,7 @@ pub mod devnet_swap {
     }
 }
 
-/// Micro-USD per SOL from a fully verified Pyth PriceUpdateV2 no older than `max_age`.
+/// Pico-USD per whole token from a fully verified Pyth PriceUpdateV2 no older than `max_age`.
 fn read_price(ai: &AccountInfo, feed_id: &[u8; 32], max_age: u32) -> Result<u64> {
     require_keys_eq!(*ai.owner, PYTH_RECEIVER, SwapError::WrongOracle);
     let d = ai.try_borrow_data()?;
@@ -92,11 +93,12 @@ fn read_price(ai: &AccountInfo, feed_id: &[u8; 32], max_age: u32) -> Result<u64>
     let expo = i32::from_le_bytes(d[m + 48..m + 52].try_into().unwrap());
     let publish = i64::from_le_bytes(d[m + 52..m + 60].try_into().unwrap());
     require!(Clock::get()?.unix_timestamp - publish <= max_age as i64, SwapError::StalePrice);
-    math::pyth_to_micro(price, expo).ok_or_else(|| error!(SwapError::WrongOracle))
+    math::pyth_to_pico(price, expo).ok_or_else(|| error!(SwapError::WrongOracle))
 }
 
 #[account]
 #[derive(InitSpace)]
+/// `wsol_*` fields hold the base token (named from the first, SOL-only version).
 pub struct Pool {
     pub admin: Pubkey,
     pub usdc_mint: Pubkey,
@@ -107,6 +109,7 @@ pub struct Pool {
     pub feed_id: [u8; 32],
     pub spread_bps: u16,
     pub max_age_secs: u32,
+    pub base_decimals: u8,
     pub bump: u8,
 }
 
@@ -114,7 +117,7 @@ pub struct Pool {
 pub struct InitPool<'info> {
     #[account(mut)]
     pub admin: Signer<'info>,
-    #[account(init, payer = admin, space = 8 + Pool::INIT_SPACE, seeds = [b"pool", usdc_mint.key().as_ref(), wsol_mint.key().as_ref()], bump)]
+    #[account(init, payer = admin, space = 8 + Pool::INIT_SPACE, seeds = [b"pool2", usdc_mint.key().as_ref(), wsol_mint.key().as_ref()], bump)]
     pub pool: Account<'info, Pool>,
     pub usdc_mint: Account<'info, Mint>,
     pub wsol_mint: Account<'info, Mint>,

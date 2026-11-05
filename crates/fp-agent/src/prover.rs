@@ -9,19 +9,40 @@ use proof_registry::status;
 
 /// Produces the model's reply to a prompt plus a proof of it.
 pub trait Prover {
-    /// `prompt`: token ids. Returns (reply token ids ending with an end token, proof bytes).
-    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize) -> Result<(Vec<u32>, Vec<u8>)>;
+    /// `prompt`: token ids; `allowed`: the requesting vault's allowed answers (a real prover
+    /// ignores them: the model decides). Returns (reply ending with an end token, proof bytes).
+    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize, allowed: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u8>)>;
 }
 
-/// No GPU: always answers `answer` (token ids, end token appended) with a mock proof.
+/// No GPU: answers with a mock proof. Either always the same answer, or (`pick`) one of the
+/// vault's allowed answers chosen by a hash of the prompt, so devnet vaults with any answer set
+/// keep moving. Neither is the model's real answer.
 pub struct MockProver {
-    pub answer: Vec<u32>,
+    pub answer: Option<Vec<u32>>,
+}
+
+impl MockProver {
+    pub fn fixed(answer: Vec<u32>) -> Self {
+        Self { answer: Some(answer) }
+    }
+    pub fn pick() -> Self {
+        Self { answer: None }
+    }
 }
 
 impl Prover for MockProver {
-    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize) -> Result<(Vec<u32>, Vec<u8>)> {
+    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize, allowed: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u8>)> {
         let end = *end_tokens.iter().find(|&&t| t != 0).ok_or("model has no end token")?;
-        let mut reply = self.answer.clone();
+        let mut reply = match &self.answer {
+            Some(a) => a.clone(),
+            None => {
+                if allowed.is_empty() {
+                    return Err("vault has no allowed answers".into());
+                }
+                let h = proof::sha256(bytemuck::cast_slice::<u32, u8>(prompt));
+                allowed[h[0] as usize % allowed.len()].clone()
+            }
+        };
         reply.push(end);
         if reply.len() > max_reply {
             return Err(format!("mock answer is {} tokens, job allows {max_reply}", reply.len()));
@@ -55,7 +76,7 @@ fn read_ids(p: &PathBuf) -> Result<Vec<u32>> {
 }
 
 impl Prover for CommandProver {
-    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize) -> Result<(Vec<u32>, Vec<u8>)> {
+    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize, _allowed: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u8>)> {
         let run = self.work_dir.join(format!("job-{}", proof::hex(&proof::sha256(&bytemuck::cast_slice::<u32, u8>(prompt).to_vec()))[..16].to_string()));
         std::fs::create_dir_all(&run).map_err(|e| e.to_string())?;
         let (pf, ef, out) = (run.join("prompt.ids"), run.join("end_tokens.ids"), run.join("out"));
@@ -102,7 +123,11 @@ impl ProverAgent {
         }
         let model = state::model(c, &job.model)?;
         let prompt = &job.prompt[..job.prompt_len as usize];
-        let (reply, proof_bytes) = self.prover.prove(prompt, &model.end_tokens, job.max_reply as usize)?;
+        let allowed = state::epoch(c, &state::epoch_pda(&self.vault, idx))
+            .and_then(|e| state::template(c, &e.template))
+            .map(|t| t.answer_specs().iter().map(|a| a.tokens[..a.len as usize].to_vec()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let (reply, proof_bytes) = self.prover.prove(prompt, &model.end_tokens, job.max_reply as usize, &allowed)?;
         let uri = self.store.put(&proof_bytes)?;
         let sha = proof::sha256(&proof_bytes);
         c.send(vec![ix::attest(&me, &job_key, &job.model, reply, sha, uri)], &[&self.authority])?;

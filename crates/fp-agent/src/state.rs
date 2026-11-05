@@ -5,7 +5,7 @@ use solana_sdk::pubkey::Pubkey;
 
 use crate::{Chain, Result};
 use proof_registry::{Job, Model, Prover};
-use proven_vault::state::{Epoch, Vault};
+use proven_vault::state::{Epoch, Protocol, Template, Vault};
 
 pub const REG: Pubkey = proof_registry::ID;
 pub const VLT: Pubkey = proven_vault::ID;
@@ -28,6 +28,24 @@ pub fn challenge_pda(job: &Pubkey) -> Pubkey {
 pub fn epoch_pda(vault: &Pubkey, index: u64) -> Pubkey {
     pda(&[b"epoch", vault.as_ref(), &index.to_le_bytes()], &VLT)
 }
+pub fn protocol_pda() -> Pubkey {
+    pda(&[b"protocol"], &VLT)
+}
+pub fn digits_pda(model: &Pubkey) -> Pubkey {
+    pda(&[b"digits", model.as_ref()], &VLT)
+}
+pub fn mint_auth_pda(vault: &Pubkey) -> Pubkey {
+    pda(&[b"mint_auth", vault.as_ref()], &VLT)
+}
+pub fn template_pda(vault: &Pubkey, version: u16) -> Pubkey {
+    pda(&[b"template", vault.as_ref(), &version.to_le_bytes()], &VLT)
+}
+
+/// Pyth's sponsored push-feed account for a feed id (shard 0), where `snapshot` reads prices.
+pub const PYTH_PUSH_ORACLE: Pubkey = solana_sdk::pubkey!("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
+pub fn pyth_feed_account(feed_id: &[u8; 32]) -> Pubkey {
+    pda(&[&0u16.to_le_bytes(), feed_id], &PYTH_PUSH_ORACLE)
+}
 
 fn anchor<T: AccountDeserialize>(c: &dyn Chain, k: &Pubkey) -> Result<T> {
     let a = c.account(k).ok_or_else(|| format!("account {k} not found"))?;
@@ -40,6 +58,9 @@ pub fn vault(c: &dyn Chain, k: &Pubkey) -> Result<Vault> {
 pub fn epoch(c: &dyn Chain, k: &Pubkey) -> Result<Epoch> {
     anchor(c, k)
 }
+pub fn protocol(c: &dyn Chain) -> Result<Protocol> {
+    anchor(c, &protocol_pda())
+}
 pub fn model(c: &dyn Chain, k: &Pubkey) -> Result<Model> {
     anchor(c, k)
 }
@@ -51,6 +72,19 @@ pub fn challenge(c: &dyn Chain, k: &Pubkey) -> Result<proof_registry::Challenge>
 }
 pub fn registry_config(c: &dyn Chain) -> Result<proof_registry::Config> {
     anchor(c, &config_pda())
+}
+
+/// Zero-copy accounts: skip the 8-byte discriminator and read the struct as-is.
+fn pod<T: bytemuck::Pod>(c: &dyn Chain, k: &Pubkey) -> Result<T> {
+    let a = c.account(k).ok_or_else(|| format!("account {k} not found"))?;
+    let n = std::mem::size_of::<T>();
+    if a.data.len() < 8 + n {
+        return Err(format!("{k}: short data"));
+    }
+    Ok(bytemuck::pod_read_unaligned::<T>(&a.data[8..8 + n]))
+}
+pub fn template(c: &dyn Chain, k: &Pubkey) -> Result<Template> {
+    pod(c, k)
 }
 
 pub fn job(c: &dyn Chain, k: &Pubkey) -> Result<Job> {

@@ -1,17 +1,20 @@
 //! proven-vault: Layer 2 of the verifiable AI agent network.
 //!
-//! One SOL/USDC vault. Each epoch:
-//!   snapshot  → the program renders the prompt from on-chain state (Pyth + balances) into a locked
-//!               template and posts it as a job in proof-registry (vault PDA = requester).
+//! Anyone can create a vault: a base token (anything with a Pyth feed) against USDC, a strategy
+//! written as a locked prompt template, risk limits, and fees. Each epoch:
+//!   snapshot  → the program renders the prompt from on-chain state (Pyth + balances + history)
+//!               into the template and posts it as a job in proof-registry (vault PDA = requester).
 //!   (off-chain) the prover runs the committed model (greedy, integer model), proves the reply with
 //!               FlashProve, and attests in proof-registry; anyone may challenge.
-//!   settle    → once the job is final, the reply is parsed into a target SOL weight (else HOLD).
+//!   settle    → once the job is final, the reply is parsed into a target weight (else HOLD).
 //!   execute   → a keeper routes the trade through Jupiter; the program bounds size and price.
 //! Deposits are USDC at NAV and closed while an epoch is open; withdrawals are in-kind and always open.
+//! Fees are new shares: a management fee (creator + protocol, by time) and a creator performance
+//! fee above a high-water mark (the protocol takes a cut), minted at deposits, withdrawals and snapshots.
 
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::{hash::hashv, instruction::{AccountMeta, Instruction}, program::invoke_signed, pubkey};
-use anchor_spl::token::{self, spl_token, Burn, Mint, MintTo, Token, TokenAccount, Transfer};
+use anchor_lang::solana_program::{hash::hash, instruction::{AccountMeta, Instruction}, program::invoke_signed, pubkey};
+use anchor_spl::token::{self, Burn, Mint, MintTo, Token, TokenAccount, Transfer};
 use fp_core::{answer, math, render};
 use proof_registry::{program::ProofRegistry, Job, Model};
 
@@ -33,26 +36,82 @@ pub const SWAP_PROGRAM: Pubkey = pubkey!("4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPe
 pub mod proven_vault {
     use super::*;
 
-    // ---------------- setup ----------------
+    // ---------------- protocol ----------------
+
+    /// One-time setup of the protocol singleton. Run it in the same deploy as the program.
+    pub fn init_protocol(ctx: Context<InitProtocol>, p: ProtocolParams) -> Result<()> {
+        check_protocol(&p)?;
+        let s = &mut ctx.accounts.protocol;
+        s.admin = ctx.accounts.admin.key();
+        s.usdc_mint = ctx.accounts.usdc_mint.key();
+        s.model = ctx.accounts.model.key();
+        s.digits = Pubkey::find_program_address(&[b"digits", s.model.as_ref()], &crate::ID).0;
+        s.bump = ctx.bumps.protocol;
+        set_protocol(s, &p);
+        Ok(())
+    }
+
+    /// Change protocol settings. Existing vaults keep the fee rates they were created with.
+    pub fn update_protocol(ctx: Context<AdminProtocol>, p: ProtocolParams, new_admin: Pubkey) -> Result<()> {
+        check_protocol(&p)?;
+        let s = &mut ctx.accounts.protocol;
+        set_protocol(s, &p);
+        s.admin = new_admin;
+        Ok(())
+    }
+
+    pub fn create_digits(ctx: Context<CreateDigits>) -> Result<()> {
+        ctx.accounts.digits.load_init()?.model = ctx.accounts.model.key();
+        Ok(())
+    }
+
+    pub fn write_digits(ctx: Context<EditDigits>, offset: u16, tokens: Vec<u32>, dot_token: u32) -> Result<()> {
+        let mut d = ctx.accounts.digits.load_mut()?;
+        require!(d.frozen == 0, VaultError::Frozen);
+        let end = offset as usize + tokens.len();
+        require!(end <= render::DIGIT_TABLE_LEN, VaultError::BadTables);
+        d.digits[offset as usize..end].copy_from_slice(&tokens);
+        d.dot_token = dot_token;
+        Ok(())
+    }
+
+    pub fn freeze_digits(ctx: Context<EditDigits>) -> Result<()> {
+        let mut d = ctx.accounts.digits.load_mut()?;
+        require!(d.dot_token != 0 && d.digits.iter().all(|&x| x != 0), VaultError::BadTables);
+        d.frozen = 1;
+        Ok(())
+    }
+
+    // ---------------- vault setup (creator) ----------------
 
     pub fn init_vault(ctx: Context<InitVault>, vault_id: u64, p: VaultParams) -> Result<()> {
-        require!(p.epoch_secs >= 600, VaultError::BadParams);
+        let pr = &ctx.accounts.protocol;
+        require!(p.epoch_secs >= 600 && p.epoch_secs >= pr.min_epoch_secs, VaultError::BadParams);
         require!(p.timelock_secs >= 2 * p.epoch_secs, VaultError::BadParams);
-        require!(p.max_move_bps <= 10_000 && p.max_slippage_bps <= 1_000 && p.max_conf_bps <= 1_000, VaultError::BadParams);
-        require!(p.price_step_cents >= 1 && p.attest_secs >= 60 && p.execute_secs >= 60, VaultError::BadParams);
+        require!(p.max_move_bps <= 10_000 && p.max_slippage_bps <= pr.max_slippage_bps && p.max_conf_bps <= 1_000, VaultError::BadParams);
+        require!(p.price_step >= 1 && p.price_decimals <= 12 && p.attest_secs >= 60 && p.execute_secs >= 60, VaultError::BadParams);
         require!(p.snapshot_window_secs >= 5 && p.snapshot_window_secs < p.epoch_secs, VaultError::BadParams);
         require!(p.min_first_deposit > DEAD_SHARES, VaultError::BadParams);
+        require!(p.creator_mgmt_bps <= pr.max_creator_mgmt_bps && p.creator_perf_bps <= pr.max_creator_perf_bps, VaultError::FeeTooHigh);
+        require_keys_neq!(ctx.accounts.base_mint.key(), ctx.accounts.usdc_mint.key(), VaultError::BadParams);
+        require!(ctx.accounts.digits.load()?.frozen == 1, VaultError::BadTables);
+
+        let now = Clock::get()?.unix_timestamp;
         let v = &mut ctx.accounts.vault;
-        v.admin = ctx.accounts.admin.key();
+        v.creator = ctx.accounts.creator.key();
         v.vault_id = vault_id;
-        v.model = ctx.accounts.model.key();
+        v.name = p.name;
+        v.model = pr.model;
+        v.digits = pr.digits;
         v.share_mint = ctx.accounts.share_mint.key();
         v.usdc_mint = ctx.accounts.usdc_mint.key();
+        v.base_mint = ctx.accounts.base_mint.key();
+        v.base_decimals = ctx.accounts.base_mint.decimals;
         v.usdc_vault = ctx.accounts.usdc_vault.key();
-        v.sol_vault = ctx.accounts.sol_vault.key();
+        v.base_vault = ctx.accounts.base_vault.key();
         v.pyth_feed_id = p.pyth_feed_id;
-        v.prover = p.prover;
-        v.genesis_ts = Clock::get()?.unix_timestamp;
+        v.prover = pr.prover;
+        v.genesis_ts = now;
         v.epoch_secs = p.epoch_secs;
         v.snapshot_window_secs = p.snapshot_window_secs;
         v.attest_secs = p.attest_secs;
@@ -62,14 +121,28 @@ pub mod proven_vault {
         v.max_move_bps = p.max_move_bps;
         v.max_slippage_bps = p.max_slippage_bps;
         v.max_conf_bps = p.max_conf_bps;
-        v.price_step_cents = p.price_step_cents;
+        v.price_decimals = p.price_decimals;
+        v.price_step = p.price_step;
         v.min_trade_micro = p.min_trade_micro;
-        v.job_fee_lamports = p.job_fee_lamports;
+        v.job_fee_lamports = pr.job_fee_lamports;
         v.min_first_deposit = p.min_first_deposit;
+        v.max_nav_micro = p.max_nav_micro;
         v.dead_shares = ctx.accounts.dead_shares.key();
+        v.creator_fees = ctx.accounts.creator_fees.key();
+        v.protocol_fees = ctx.accounts.protocol_fees.key();
+        v.creator_mgmt_bps = p.creator_mgmt_bps;
+        v.creator_perf_bps = p.creator_perf_bps;
+        v.protocol_mgmt_bps = pr.mgmt_bps;
+        v.protocol_perf_cut_bps = pr.perf_cut_bps;
+        v.last_fee_ts = now;
         v.next_epoch = 1;
+        v.last_target = HOLD;
         v.bump = ctx.bumps.vault;
         v.mint_auth_bump = ctx.bumps.mint_auth;
+        let key = v.key();
+        let protocol = &mut ctx.accounts.protocol;
+        protocol.vaults += 1;
+        emit!(VaultCreated { vault: key, creator: v.creator, base_mint: v.base_mint });
         Ok(())
     }
 
@@ -77,8 +150,6 @@ pub mod proven_vault {
         let mut t = ctx.accounts.template.load_init()?;
         t.vault = ctx.accounts.vault.key();
         t.version = version;
-        let mut tb = ctx.accounts.tables.load_init()?;
-        tb.template = ctx.accounts.template.key();
         Ok(())
     }
 
@@ -94,63 +165,46 @@ pub mod proven_vault {
         Ok(())
     }
 
-    pub fn write_digits(ctx: Context<EditTemplate>, offset: u16, tokens: Vec<u32>) -> Result<()> {
-        require!(ctx.accounts.template.load()?.frozen == 0, VaultError::Frozen);
-        let mut tb = ctx.accounts.tables.load_mut()?;
-        let end = offset as usize + tokens.len();
-        require!(end <= render::DIGIT_TABLE_LEN, VaultError::BadTables);
-        tb.digits[offset as usize..end].copy_from_slice(&tokens);
-        Ok(())
-    }
-
-    pub fn set_answers(ctx: Context<EditTemplate>, dot_token: u32, answers: Vec<AnswerArg>) -> Result<()> {
-        require!(ctx.accounts.template.load()?.frozen == 0, VaultError::Frozen);
+    pub fn set_answers(ctx: Context<EditTemplate>, answers: Vec<AnswerArg>) -> Result<()> {
+        let mut t = ctx.accounts.template.load_mut()?;
+        require!(t.frozen == 0, VaultError::Frozen);
         require!(!answers.is_empty() && answers.len() <= MAX_ANSWERS, VaultError::BadTables);
-        let mut tb = ctx.accounts.tables.load_mut()?;
-        tb.dot_token = dot_token;
         for (i, a) in answers.iter().enumerate() {
             require!(!a.tokens.is_empty() && a.tokens.len() <= answer::MAX_ANSWER_TOKENS, VaultError::BadTables);
-            require!(a.target_sol_pct <= 100, VaultError::BadTables);
+            require!(a.target_pct <= 100, VaultError::BadTables);
             let mut toks = [0u32; answer::MAX_ANSWER_TOKENS];
             toks[..a.tokens.len()].copy_from_slice(&a.tokens);
-            tb.answers[i] = AnswerPod { tokens: toks, len: a.tokens.len() as u8, target_sol_pct: a.target_sol_pct, _pad: [0; 2] };
+            t.answers[i] = AnswerPod { tokens: toks, len: a.tokens.len() as u8, target_pct: a.target_pct, _pad: [0; 2] };
         }
-        tb.answers_len = answers.len() as u8;
+        t.answers_len = answers.len() as u8;
         Ok(())
     }
 
-    /// Freeze template + tables. The first frozen template becomes active immediately.
+    /// Freeze the template. The first frozen template becomes active immediately.
     pub fn freeze_template(ctx: Context<EditTemplate>) -> Result<()> {
-        let hash = {
+        {
             let t = ctx.accounts.template.load()?;
-            let tb = ctx.accounts.tables.load()?;
             require!(t.frozen == 0, VaultError::Frozen);
             require!(t.len > 0, VaultError::BadTemplate);
-            let toks = &t.tokens[..t.len as usize];
-            let worst = render::max_rendered_len(toks).map_err(|_| error!(VaultError::BadTemplate))?;
+            let worst = render::max_rendered_len(&t.tokens[..t.len as usize]).map_err(|_| error!(VaultError::BadTemplate))?;
             require!(worst + t.max_reply as usize <= fp_core::WINDOW, VaultError::TemplateTooLong);
             require!(t.max_reply >= 2 && t.max_reply as usize <= proof_registry::MAX_REPLY, VaultError::BadTemplate);
-            require!(tb.answers_len > 0 && tb.dot_token != 0, VaultError::BadTables);
-            require!(tb.digits.iter().all(|&d| d != 0), VaultError::BadTables);
-            require!(
-                tb.answers[..tb.answers_len as usize].iter().all(|a| a.len as usize + 1 <= t.max_reply as usize),
-                VaultError::BadTables
-            );
-            let tok_bytes: Vec<u8> = toks.iter().flat_map(|x| x.to_le_bytes()).collect();
-            drop(tb);
-            let tables_ai = ctx.accounts.tables.to_account_info();
-            let data = tables_ai.try_borrow_data()?;
-            hashv(&[&tok_bytes, &data[8..]]).to_bytes()
+            require!(t.answers_len > 0, VaultError::BadTables);
+            require!(t.answers[..t.answers_len as usize].iter().all(|a| a.len as usize + 1 <= t.max_reply as usize), VaultError::BadTables);
+        }
+        let h = {
+            let ai = ctx.accounts.template.to_account_info();
+            let data = ai.try_borrow_data()?;
+            hash(&data[8 + 64..]).to_bytes()
         };
         let mut t = ctx.accounts.template.load_mut()?;
-        t.hash = hash;
+        t.hash = h;
         t.frozen = 1;
         let v = &mut ctx.accounts.vault;
         if v.template == Pubkey::default() {
             v.template = ctx.accounts.template.key();
-            v.tables = ctx.accounts.tables.key();
         }
-        emit!(TemplateFrozen { vault: v.key(), template: ctx.accounts.template.key(), hash });
+        emit!(TemplateFrozen { vault: v.key(), template: ctx.accounts.template.key(), hash: h });
         Ok(())
     }
 
@@ -160,7 +214,6 @@ pub mod proven_vault {
         let now = Clock::get()?.unix_timestamp;
         let v = &mut ctx.accounts.vault;
         v.pending_template = ctx.accounts.template.key();
-        v.pending_tables = ctx.accounts.tables.key();
         v.pending_apply_ts = now + v.timelock_secs as i64;
         emit!(TemplateProposed { vault: v.key(), template: v.pending_template, apply_ts: v.pending_apply_ts });
         Ok(())
@@ -173,9 +226,7 @@ pub mod proven_vault {
         require!(now >= v.pending_apply_ts, VaultError::Timelocked);
         require!(!v.epoch_open, VaultError::EpochOpen);
         v.template = v.pending_template;
-        v.tables = v.pending_tables;
         v.pending_template = Pubkey::default();
-        v.pending_tables = Pubkey::default();
         Ok(())
     }
 
@@ -185,10 +236,26 @@ pub mod proven_vault {
         let v = &ctx.accounts.vault;
         require!(!v.epoch_open, VaultError::EpochOpen);
         require!(v.template != Pubkey::default(), VaultError::NotFrozen);
+        require!(amount > 0, VaultError::ZeroAmount);
         let price = fresh_price(&ctx.accounts.price_update, v)?;
-        let nav = math::nav_micro(ctx.accounts.usdc_vault.amount, ctx.accounts.sol_vault.amount, price);
+        let nav = math::nav_micro(ctx.accounts.usdc_vault.amount, ctx.accounts.base_vault.amount, v.base_decimals, price);
+        if v.max_nav_micro > 0 {
+            require!(nav.saturating_add(amount) <= v.max_nav_micro, VaultError::CapReached);
+        }
+        let now = Clock::get()?.unix_timestamp;
+        let fees = FeeAccounts {
+            share_mint: ctx.accounts.share_mint.to_account_info(),
+            mint_auth: ctx.accounts.mint_auth.to_account_info(),
+            creator_fees: ctx.accounts.creator_fees.to_account_info(),
+            protocol_fees: ctx.accounts.protocol_fees.to_account_info(),
+            token_program: ctx.accounts.token_program.to_account_info(),
+        };
+        let vk = ctx.accounts.vault.key();
+        accrue_fees(&mut ctx.accounts.vault, &vk, &fees, now, ctx.accounts.share_mint.supply, Some(nav))?;
+        ctx.accounts.share_mint.reload()?;
         let supply = ctx.accounts.share_mint.supply;
         let shares = math::shares_for_deposit(amount, supply, nav).ok_or(VaultError::Math)?;
+        let v = &ctx.accounts.vault;
         // First deposit: a minimum size, and DEAD_SHARES of it locked forever.
         let (user_shares, dead) = if supply == 0 {
             require!(amount >= v.min_first_deposit, VaultError::FirstDepositTooSmall);
@@ -209,30 +276,33 @@ pub mod proven_vault {
             ),
             amount,
         )?;
-        let vk = v.key();
-        let seeds: &[&[u8]] = &[b"mint_auth", vk.as_ref(), &[v.mint_auth_bump]];
-        for (to, amt) in [(ctx.accounts.user_shares.to_account_info(), user_shares), (ctx.accounts.dead_shares.to_account_info(), dead)] {
-            if amt == 0 {
-                continue;
-            }
-            token::mint_to(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
-                    MintTo { mint: ctx.accounts.share_mint.to_account_info(), to, authority: ctx.accounts.mint_auth.to_account_info() },
-                    &[seeds],
-                ),
-                amt,
-            )?;
+        mint_shares(&fees, &v.key(), v.mint_auth_bump, &ctx.accounts.user_shares.to_account_info(), user_shares)?;
+        mint_shares(&fees, &v.key(), v.mint_auth_bump, &ctx.accounts.dead_shares.to_account_info(), dead)?;
+        if supply == 0 {
+            // Start the high-water mark at the first deposit's NAV per share.
+            ctx.accounts.vault.hwm = math::nav_per_share(amount, shares);
         }
         Ok(())
     }
 
-    /// In-kind: burn shares, receive the pro-rata SOL (as wSOL) and USDC. Always open.
+    /// In-kind: burn shares, receive the pro-rata base token and USDC. Always open.
     pub fn withdraw(ctx: Context<Withdraw>, shares: u64) -> Result<()> {
         require!(shares > 0, VaultError::ZeroAmount);
+        let now = Clock::get()?.unix_timestamp;
+        let fees = FeeAccounts {
+            share_mint: ctx.accounts.share_mint.to_account_info(),
+            mint_auth: ctx.accounts.mint_auth.to_account_info(),
+            creator_fees: ctx.accounts.creator_fees.to_account_info(),
+            protocol_fees: ctx.accounts.protocol_fees.to_account_info(),
+            token_program: ctx.accounts.token_program.to_account_info(),
+        };
+        // Management fee only: withdrawals never need the oracle.
+        let vk = ctx.accounts.vault.key();
+        accrue_fees(&mut ctx.accounts.vault, &vk, &fees, now, ctx.accounts.share_mint.supply, None)?;
+        ctx.accounts.share_mint.reload()?;
         let supply = ctx.accounts.share_mint.supply;
         let out_usdc = math::pro_rata(ctx.accounts.usdc_vault.amount, shares, supply);
-        let out_sol = math::pro_rata(ctx.accounts.sol_vault.amount, shares, supply);
+        let out_base = math::pro_rata(ctx.accounts.base_vault.amount, shares, supply);
 
         token::burn(
             CpiContext::new(
@@ -247,10 +317,10 @@ pub mod proven_vault {
         )?;
         let v = &ctx.accounts.vault;
         let id = v.vault_id.to_le_bytes();
-        let seeds: &[&[u8]] = &[b"vault", v.admin.as_ref(), &id, &[v.bump]];
+        let seeds: &[&[u8]] = &[b"vault", v.creator.as_ref(), &id, &[v.bump]];
         for (from, to, amt) in [
             (&ctx.accounts.usdc_vault, &ctx.accounts.user_usdc, out_usdc),
-            (&ctx.accounts.sol_vault, &ctx.accounts.user_wsol, out_sol),
+            (&ctx.accounts.base_vault, &ctx.accounts.user_base, out_base),
         ] {
             if amt > 0 {
                 token::transfer(
@@ -268,7 +338,7 @@ pub mod proven_vault {
 
     // ---------------- epoch loop ----------------
 
-    /// Fix this epoch's inputs and post the job. Permissionless.
+    /// Fix this epoch's inputs, take fees, and post the job. Permissionless.
     pub fn snapshot(ctx: Context<Snapshot>, index: u64) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let v = &ctx.accounts.vault;
@@ -280,32 +350,44 @@ pub mod proven_vault {
         let start = v.genesis_ts + index as i64 * v.epoch_secs as i64;
 
         let px = pyth::read_price(&ctx.accounts.price_update, &v.pyth_feed_id, v.max_conf_bps)?;
-        require!(
-            px.publish_time >= start && px.publish_time <= start + v.snapshot_window_secs as i64,
-            VaultError::PriceOutsideWindow
-        );
-        let price_micro = math::pyth_to_micro(px.price, px.expo).ok_or(VaultError::BadOracle)?;
-        let price_cents = math::round_price_cents(price_micro, v.price_step_cents as u64);
+        require!(px.publish_time >= start && px.publish_time <= start + v.snapshot_window_secs as i64, VaultError::PriceOutsideWindow);
+        let price_pico = math::pyth_to_pico(px.price, px.expo).ok_or(VaultError::BadOracle)?;
+        let pd = v.price_decimals as u32;
+        let price = math::round_price_units(price_pico, pd, v.price_step);
         // Everything rendered uses the rounded price, so nearby oracle updates give the same prompt.
-        let rounded_micro = price_cents * 10_000;
+        let rounded = math::units_to_pico(price, pd);
         let usdc = ctx.accounts.usdc_vault.amount;
-        let lamports = ctx.accounts.sol_vault.amount;
-        let nav_usd = math::nav_micro(usdc, lamports, rounded_micro) / 1_000_000;
-        let sol_pct = (math::sol_weight_bps(usdc, lamports, rounded_micro) + 50) / 100;
-        let prev = if v.last_price_cents == 0 { price_cents } else { v.last_price_cents };
-        let values = render::SnapshotValues {
-            price_cents,
-            prev_price_cents: prev,
-            sol_pct,
-            usdc_pct: 100 - sol_pct.min(100),
-            nav_usd,
-            epoch_index: index,
-        };
+        let base = ctx.accounts.base_vault.amount;
+        let nav_micro = math::nav_micro(usdc, base, v.base_decimals, rounded);
+        let base_pct = (math::base_weight_bps(usdc, base, v.base_decimals, rounded) + 50) / 100;
 
+        let fees = FeeAccounts {
+            share_mint: ctx.accounts.share_mint.to_account_info(),
+            mint_auth: ctx.accounts.mint_auth.to_account_info(),
+            creator_fees: ctx.accounts.creator_fees.to_account_info(),
+            protocol_fees: ctx.accounts.protocol_fees.to_account_info(),
+            token_program: ctx.accounts.token_program.to_account_info(),
+        };
+        let vk = ctx.accounts.vault.key();
+        let fee_shares = accrue_fees(&mut ctx.accounts.vault, &vk, &fees, now, ctx.accounts.share_mint.supply, Some(nav_micro))?;
+
+        let v = &ctx.accounts.vault;
+        let values = render::SnapshotValues {
+            price,
+            price_decimals: v.price_decimals,
+            history: v.history,
+            history_len: v.history_len,
+            base_pct,
+            usdc_pct: 100 - base_pct.min(100),
+            nav_usd: nav_micro / 1_000_000,
+            epoch_index: index,
+            last_target: if v.last_target == HOLD { base_pct } else { v.last_target as u64 },
+            hour_utc: (px.publish_time.max(0) as u64 / 3600) % 24,
+        };
         let (prompt, max_reply) = {
             let t = ctx.accounts.template.load()?;
-            let tb = ctx.accounts.tables.load()?;
-            let p = render::render_prompt(&t.tokens[..t.len as usize], &values, &tb.digits, tb.dot_token)
+            let d = ctx.accounts.digits.load()?;
+            let p = render::render_prompt(&t.tokens[..t.len as usize], &values, &d.digits, d.dot_token)
                 .map_err(|_| error!(VaultError::BadTemplate))?;
             (p, t.max_reply as u16)
         };
@@ -314,7 +396,7 @@ pub mod proven_vault {
 
         // Post the job with the vault PDA as requester.
         let id = v.vault_id.to_le_bytes();
-        let seeds: &[&[u8]] = &[b"vault", v.admin.as_ref(), &id, &[v.bump]];
+        let seeds: &[&[u8]] = &[b"vault", v.creator.as_ref(), &id, &[v.bump]];
         proof_registry::cpi::post_job(
             CpiContext::new_with_signer(
                 ctx.accounts.registry_program.to_account_info(),
@@ -335,29 +417,33 @@ pub mod proven_vault {
             v.job_fee_lamports,
         )?;
 
+        let prev = if v.history_len == 0 { price } else { v.history[0] };
         let e = &mut ctx.accounts.epoch;
         e.vault = ctx.accounts.vault.key();
         e.index = index;
         e.job = ctx.accounts.job.key();
-        e.tables = ctx.accounts.tables.key();
+        e.template = ctx.accounts.template.key();
         e.state = epoch_state::SNAPSHOTTED;
         e.publish_time = px.publish_time;
-        e.price_cents = price_cents;
-        e.prev_price_cents = prev;
+        e.price = price;
+        e.prev_price = prev;
         e.usdc = usdc;
-        e.lamports = lamports;
-        e.nav_usd = nav_usd;
-        e.sol_pct = sol_pct;
+        e.base = base;
+        e.nav_usd = nav_micro / 1_000_000;
+        e.base_pct = base_pct;
         e.prompt_len = prompt_len;
-        e.target_sol_pct = HOLD;
+        e.target_pct = HOLD;
+        e.fee_shares = fee_shares;
         e.bump = ctx.bumps.epoch;
 
         let v = &mut ctx.accounts.vault;
         v.epoch_open = true;
         v.open_epoch = index;
         v.next_epoch = index + 1;
-        v.last_price_cents = price_cents;
-        emit!(Snapshotted { vault: v.key(), index, job: e.job, price_cents, sol_pct });
+        v.last_price = price;
+        let vd: &mut Vault = v;
+        render::push_history(&mut vd.history, &mut vd.history_len, price);
+        emit!(Snapshotted { vault: v.key(), index, job: e.job, price, base_pct });
         Ok(())
     }
 
@@ -372,28 +458,27 @@ pub mod proven_vault {
 
         let action = match j.status {
             proof_registry::status::FINAL => {
-                let tb = ctx.accounts.tables.load()?;
-                answer::parse_reply(j.reply(), &ctx.accounts.model.end_tokens, &tb.answer_specs())
+                let t = ctx.accounts.template.load()?;
+                answer::parse_reply(j.reply(), &ctx.accounts.model.end_tokens, &t.answer_specs())
             }
-            proof_registry::status::REJECTED | proof_registry::status::EXPIRED | proof_registry::status::VOIDED => {
-                answer::Action::Hold
-            }
+            proof_registry::status::REJECTED | proof_registry::status::EXPIRED | proof_registry::status::VOIDED => answer::Action::Hold,
             _ => return err!(VaultError::JobNotDone),
         };
         let v = &mut ctx.accounts.vault;
         match action {
-            answer::Action::TargetSolPct(pct) => {
+            answer::Action::TargetPct(pct) => {
                 e.state = epoch_state::SETTLED;
-                e.target_sol_pct = pct;
+                e.target_pct = pct;
                 e.settled_ts = now;
                 e.execute_deadline = now + v.execute_secs as i64;
+                v.last_target = pct;
             }
             answer::Action::Hold => {
                 e.state = epoch_state::VOIDED;
                 v.epoch_open = false;
             }
         }
-        emit!(Settled { vault: v.key(), index: e.index, target_sol_pct: e.target_sol_pct });
+        emit!(Settled { vault: v.key(), index: e.index, target_pct: e.target_pct });
         Ok(())
     }
 
@@ -406,14 +491,15 @@ pub mod proven_vault {
         let v = &ctx.accounts.vault;
         let price = fresh_price(&ctx.accounts.price_update, v)?;
         let usdc0 = ctx.accounts.usdc_vault.amount;
-        let sol0 = ctx.accounts.sol_vault.amount;
+        let base0 = ctx.accounts.base_vault.amount;
         let supply0 = ctx.accounts.share_mint.supply;
 
         let plan = math::plan_trade(
             usdc0,
-            sol0,
+            base0,
+            v.base_decimals,
             price,
-            ctx.accounts.epoch.target_sol_pct,
+            ctx.accounts.epoch.target_pct,
             v.max_move_bps as u64,
             v.max_slippage_bps as u64,
             v.min_trade_micro,
@@ -423,41 +509,37 @@ pub mod proven_vault {
             return Ok(());
         };
 
-        // CPI into Jupiter with the vault PDA as the swap authority.
+        // CPI into the swap program with the vault PDA as the swap authority.
         let vault_key = v.key();
         let metas: Vec<AccountMeta> = ctx
             .remaining_accounts
             .iter()
-            .map(|a| AccountMeta {
-                pubkey: *a.key,
-                is_signer: a.is_signer || *a.key == vault_key,
-                is_writable: a.is_writable,
-            })
+            .map(|a| AccountMeta { pubkey: *a.key, is_signer: a.is_signer || *a.key == vault_key, is_writable: a.is_writable })
             .collect();
         let mut infos = ctx.remaining_accounts.to_vec();
         infos.push(ctx.accounts.jupiter_program.to_account_info());
         let id = v.vault_id.to_le_bytes();
-        let seeds: &[&[u8]] = &[b"vault", v.admin.as_ref(), &id, &[v.bump]];
+        let seeds: &[&[u8]] = &[b"vault", v.creator.as_ref(), &id, &[v.bump]];
         invoke_signed(&Instruction { program_id: SWAP_PROGRAM, accounts: metas, data: route_data }, &infos, &[seeds])?;
 
         // Check what actually happened.
         ctx.accounts.usdc_vault.reload()?;
-        ctx.accounts.sol_vault.reload()?;
+        ctx.accounts.base_vault.reload()?;
         ctx.accounts.share_mint.reload()?;
-        for ta in [&ctx.accounts.usdc_vault, &ctx.accounts.sol_vault] {
+        for ta in [&ctx.accounts.usdc_vault, &ctx.accounts.base_vault] {
             require_keys_eq!(ta.owner, vault_key, VaultError::RouteTampered);
             require!(ta.delegate.is_none() && ta.close_authority.is_none(), VaultError::RouteTampered);
         }
         require!(ctx.accounts.share_mint.supply == supply0, VaultError::RouteTampered);
-        let (usdc1, sol1) = (ctx.accounts.usdc_vault.amount, ctx.accounts.sol_vault.amount);
+        let (usdc1, base1) = (ctx.accounts.usdc_vault.amount, ctx.accounts.base_vault.amount);
         let (spent, received) = match plan.side {
-            math::Side::BuySol => (usdc0.saturating_sub(usdc1), sol1.saturating_sub(sol0)),
-            math::Side::SellSol => (sol0.saturating_sub(sol1), usdc1.saturating_sub(usdc0)),
+            math::Side::BuyBase => (usdc0.saturating_sub(usdc1), base1.saturating_sub(base0)),
+            math::Side::SellBase => (base0.saturating_sub(base1), usdc1.saturating_sub(usdc0)),
         };
         // The other side must not have gone down.
         match plan.side {
-            math::Side::BuySol => require!(sol1 >= sol0, VaultError::RouteTampered),
-            math::Side::SellSol => require!(usdc1 >= usdc0, VaultError::RouteTampered),
+            math::Side::BuyBase => require!(base1 >= base0, VaultError::RouteTampered),
+            math::Side::SellBase => require!(usdc1 >= usdc0, VaultError::RouteTampered),
         }
         require!(spent > 0 && spent <= plan.max_in, VaultError::TradeTooBig);
         let need = ((plan.min_out as u128 * spent as u128) / plan.max_in as u128) as u64;
@@ -487,15 +569,14 @@ pub mod proven_vault {
         Ok(())
     }
 
-    /// Give back a finished epoch's job rent (~0.03 SOL) to whoever paid for the snapshot.
-    /// Permissionless, but only once the epoch is executed or voided: the vault never reads the job
-    /// again after that. The epoch account keeps the decision; the job's events stay in history.
+    /// Give back a finished epoch's job rent to whoever paid for the snapshot. Permissionless, but
+    /// only once the epoch is executed or voided: the vault never reads the job again after that.
     pub fn close_job(ctx: Context<CloseEpochJob>) -> Result<()> {
         let e = &ctx.accounts.epoch;
         require!(e.state == epoch_state::EXECUTED || e.state == epoch_state::VOIDED, VaultError::EpochNotDone);
         let v = &ctx.accounts.vault;
         let id = v.vault_id.to_le_bytes();
-        let seeds: &[&[u8]] = &[b"vault", v.admin.as_ref(), &id, &[v.bump]];
+        let seeds: &[&[u8]] = &[b"vault", v.creator.as_ref(), &id, &[v.bump]];
         proof_registry::cpi::close_job(CpiContext::new_with_signer(
             ctx.accounts.registry_program.to_account_info(),
             proof_registry::cpi::accounts::CloseJob {
@@ -510,6 +591,25 @@ pub mod proven_vault {
 
 // ---------------- helpers ----------------
 
+fn check_protocol(p: &ProtocolParams) -> Result<()> {
+    require!(p.mgmt_bps <= 500 && p.perf_cut_bps <= 10_000, VaultError::BadParams);
+    require!(p.max_creator_mgmt_bps <= 1_000 && p.max_creator_perf_bps <= 5_000, VaultError::BadParams);
+    require!(p.max_slippage_bps <= 1_000 && p.min_epoch_secs >= 600, VaultError::BadParams);
+    Ok(())
+}
+
+fn set_protocol(s: &mut Protocol, p: &ProtocolParams) {
+    s.treasury = p.treasury;
+    s.prover = p.prover;
+    s.job_fee_lamports = p.job_fee_lamports;
+    s.mgmt_bps = p.mgmt_bps;
+    s.perf_cut_bps = p.perf_cut_bps;
+    s.max_creator_mgmt_bps = p.max_creator_mgmt_bps;
+    s.max_creator_perf_bps = p.max_creator_perf_bps;
+    s.max_slippage_bps = p.max_slippage_bps;
+    s.min_epoch_secs = p.min_epoch_secs;
+}
+
 fn close_epoch(v: &mut Vault, e: &mut Epoch, state: u8) {
     e.state = state;
     if v.open_epoch == e.index {
@@ -517,41 +617,133 @@ fn close_epoch(v: &mut Vault, e: &mut Epoch, state: u8) {
     }
 }
 
-/// A recent, fully verified, tight-confidence price in micro-USD.
+/// A recent, fully verified, tight-confidence price in pico-USD.
 fn fresh_price(ai: &AccountInfo, v: &Vault) -> Result<u64> {
     let px = pyth::read_price(ai, &v.pyth_feed_id, v.max_conf_bps)?;
     let now = Clock::get()?.unix_timestamp;
     require!(now - px.publish_time <= v.max_price_age_secs as i64, VaultError::StalePrice);
-    math::pyth_to_micro(px.price, px.expo).ok_or_else(|| error!(VaultError::BadOracle))
+    math::pyth_to_pico(px.price, px.expo).ok_or_else(|| error!(VaultError::BadOracle))
+}
+
+struct FeeAccounts<'info> {
+    share_mint: AccountInfo<'info>,
+    mint_auth: AccountInfo<'info>,
+    creator_fees: AccountInfo<'info>,
+    protocol_fees: AccountInfo<'info>,
+    token_program: AccountInfo<'info>,
+}
+
+fn mint_shares<'info>(f: &FeeAccounts<'info>, vault: &Pubkey, bump: u8, to: &AccountInfo<'info>, amount: u64) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let seeds: &[&[u8]] = &[b"mint_auth", vault.as_ref(), &[bump]];
+    token::mint_to(
+        CpiContext::new_with_signer(
+            f.token_program.clone(),
+            MintTo { mint: f.share_mint.clone(), to: to.clone(), authority: f.mint_auth.clone() },
+            &[seeds],
+        ),
+        amount,
+    )
+}
+
+/// Take the management fee for the time since the last accrual and, given a NAV, the performance
+/// fee above the high-water mark. Returns the shares minted.
+fn accrue_fees<'info>(v: &mut Vault, key: &Pubkey, f: &FeeAccounts<'info>, now: i64, supply: u64, nav: Option<u64>) -> Result<u64> {
+    let dt = now - v.last_fee_ts;
+    v.last_fee_ts = now;
+    if supply == 0 {
+        return Ok(0);
+    }
+    let rate = v.creator_mgmt_bps as u64 + v.protocol_mgmt_bps as u64;
+    let mgmt = math::mgmt_fee_shares(supply, rate, dt);
+    let (mut to_creator, mut to_protocol) = math::split(mgmt, v.creator_mgmt_bps as u64, v.protocol_mgmt_bps as u64);
+    if let Some(nav) = nav {
+        let (perf, hwm) = math::perf_fee_shares(nav, supply + mgmt, v.hwm, v.creator_perf_bps as u64);
+        v.hwm = hwm;
+        let p = (perf as u128 * v.protocol_perf_cut_bps as u128 / 10_000) as u64;
+        to_creator += perf - p;
+        to_protocol += p;
+    }
+    mint_shares(f, key, v.mint_auth_bump, &f.creator_fees, to_creator)?;
+    mint_shares(f, key, v.mint_auth_bump, &f.protocol_fees, to_protocol)?;
+    Ok(to_creator + to_protocol)
 }
 
 // ---------------- accounts ----------------
 
 #[derive(Accounts)]
+pub struct InitProtocol<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    #[account(init, payer = admin, space = 8 + Protocol::INIT_SPACE, seeds = [b"protocol"], bump)]
+    pub protocol: Account<'info, Protocol>,
+    pub usdc_mint: Account<'info, Mint>,
+    pub model: Account<'info, Model>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct AdminProtocol<'info> {
+    pub admin: Signer<'info>,
+    #[account(mut, seeds = [b"protocol"], bump = protocol.bump, has_one = admin)]
+    pub protocol: Account<'info, Protocol>,
+}
+
+#[derive(Accounts)]
+pub struct CreateDigits<'info> {
+    #[account(mut)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [b"protocol"], bump = protocol.bump, has_one = admin, has_one = model)]
+    pub protocol: Account<'info, Protocol>,
+    pub model: Account<'info, Model>,
+    #[account(init, payer = admin, space = 8 + core::mem::size_of::<ModelDigits>(), seeds = [b"digits", model.key().as_ref()], bump)]
+    pub digits: AccountLoader<'info, ModelDigits>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct EditDigits<'info> {
+    pub admin: Signer<'info>,
+    #[account(seeds = [b"protocol"], bump = protocol.bump, has_one = admin, has_one = digits)]
+    pub protocol: Account<'info, Protocol>,
+    #[account(mut)]
+    pub digits: AccountLoader<'info, ModelDigits>,
+}
+
+#[derive(Accounts)]
 #[instruction(vault_id: u64)]
 pub struct InitVault<'info> {
     #[account(mut)]
-    pub admin: Signer<'info>,
-    #[account(init, payer = admin, space = 8 + Vault::INIT_SPACE, seeds = [b"vault", admin.key().as_ref(), &vault_id.to_le_bytes()], bump)]
+    pub creator: Signer<'info>,
+    #[account(mut, seeds = [b"protocol"], bump = protocol.bump, has_one = usdc_mint, has_one = digits, has_one = treasury)]
+    pub protocol: Box<Account<'info, Protocol>>,
+    #[account(init, payer = creator, space = 8 + Vault::INIT_SPACE, seeds = [b"vault", creator.key().as_ref(), &vault_id.to_le_bytes()], bump)]
     pub vault: Box<Account<'info, Vault>>,
-    pub model: Box<Account<'info, Model>>,
+    pub digits: AccountLoader<'info, ModelDigits>,
     pub usdc_mint: Box<Account<'info, Mint>>,
-    #[account(address = spl_token::native_mint::ID)]
-    pub wsol_mint: Box<Account<'info, Mint>>,
+    pub base_mint: Box<Account<'info, Mint>>,
     /// CHECK: PDA that is the share mint's authority (kept apart from the vault PDA, which signs swaps).
     #[account(seeds = [b"mint_auth", vault.key().as_ref()], bump)]
     pub mint_auth: UncheckedAccount<'info>,
-    #[account(init, payer = admin, seeds = [b"shares", vault.key().as_ref()], bump, mint::decimals = 6, mint::authority = mint_auth)]
+    #[account(init, payer = creator, seeds = [b"shares", vault.key().as_ref()], bump, mint::decimals = 6, mint::authority = mint_auth)]
     pub share_mint: Box<Account<'info, Mint>>,
     /// CHECK: PDA that owns the dead-shares account. No instruction ever signs for it.
     #[account(seeds = [b"dead_auth", vault.key().as_ref()], bump)]
     pub dead_auth: UncheckedAccount<'info>,
-    #[account(init, payer = admin, seeds = [b"dead", vault.key().as_ref()], bump, token::mint = share_mint, token::authority = dead_auth)]
+    #[account(init, payer = creator, seeds = [b"dead", vault.key().as_ref()], bump, token::mint = share_mint, token::authority = dead_auth)]
     pub dead_shares: Box<Account<'info, TokenAccount>>,
-    #[account(init, payer = admin, seeds = [b"usdc", vault.key().as_ref()], bump, token::mint = usdc_mint, token::authority = vault)]
+    #[account(init, payer = creator, seeds = [b"usdc", vault.key().as_ref()], bump, token::mint = usdc_mint, token::authority = vault)]
     pub usdc_vault: Box<Account<'info, TokenAccount>>,
-    #[account(init, payer = admin, seeds = [b"wsol", vault.key().as_ref()], bump, token::mint = wsol_mint, token::authority = vault)]
-    pub sol_vault: Box<Account<'info, TokenAccount>>,
+    #[account(init, payer = creator, seeds = [b"base", vault.key().as_ref()], bump, token::mint = base_mint, token::authority = vault)]
+    pub base_vault: Box<Account<'info, TokenAccount>>,
+    #[account(init, payer = creator, seeds = [b"creator_fees", vault.key().as_ref()], bump, token::mint = share_mint, token::authority = creator)]
+    pub creator_fees: Box<Account<'info, TokenAccount>>,
+    /// CHECK: the protocol treasury wallet (has_one on protocol); owns the protocol fee account.
+    pub treasury: UncheckedAccount<'info>,
+    #[account(init, payer = creator, seeds = [b"protocol_fees", vault.key().as_ref()], bump, token::mint = share_mint, token::authority = treasury)]
+    pub protocol_fees: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
@@ -561,37 +753,33 @@ pub struct InitVault<'info> {
 #[instruction(version: u16)]
 pub struct CreateTemplate<'info> {
     #[account(mut)]
-    pub admin: Signer<'info>,
-    #[account(has_one = admin)]
-    pub vault: Account<'info, Vault>,
-    #[account(init, payer = admin, space = 8 + core::mem::size_of::<Template>(), seeds = [b"template", vault.key().as_ref(), &version.to_le_bytes()], bump)]
+    pub creator: Signer<'info>,
+    #[account(has_one = creator)]
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(init, payer = creator, space = 8 + core::mem::size_of::<Template>(), seeds = [b"template", vault.key().as_ref(), &version.to_le_bytes()], bump)]
     pub template: AccountLoader<'info, Template>,
-    #[account(init, payer = admin, space = 8 + core::mem::size_of::<Tables>(), seeds = [b"tables", template.key().as_ref()], bump)]
-    pub tables: AccountLoader<'info, Tables>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 pub struct EditTemplate<'info> {
-    pub admin: Signer<'info>,
-    #[account(mut, has_one = admin)]
-    pub vault: Account<'info, Vault>,
+    pub creator: Signer<'info>,
+    #[account(mut, has_one = creator)]
+    pub vault: Box<Account<'info, Vault>>,
     #[account(mut, constraint = template.load()?.vault == vault.key() @ VaultError::BadTemplate)]
     pub template: AccountLoader<'info, Template>,
-    #[account(mut, seeds = [b"tables", template.key().as_ref()], bump)]
-    pub tables: AccountLoader<'info, Tables>,
 }
 
 #[derive(Accounts)]
 pub struct ApplyTemplate<'info> {
     #[account(mut)]
-    pub vault: Account<'info, Vault>,
+    pub vault: Box<Account<'info, Vault>>,
 }
 
 #[derive(Accounts)]
 pub struct Deposit<'info> {
     pub user: Signer<'info>,
-    #[account(has_one = usdc_vault, has_one = sol_vault, has_one = share_mint, has_one = dead_shares)]
+    #[account(mut, has_one = usdc_vault, has_one = base_vault, has_one = share_mint, has_one = dead_shares, has_one = creator_fees, has_one = protocol_fees)]
     pub vault: Box<Account<'info, Vault>>,
     #[account(mut)]
     pub dead_shares: Box<Account<'info, TokenAccount>>,
@@ -599,12 +787,16 @@ pub struct Deposit<'info> {
     pub price_update: UncheckedAccount<'info>,
     #[account(mut)]
     pub usdc_vault: Box<Account<'info, TokenAccount>>,
-    pub sol_vault: Box<Account<'info, TokenAccount>>,
+    pub base_vault: Box<Account<'info, TokenAccount>>,
     #[account(mut)]
     pub share_mint: Box<Account<'info, Mint>>,
     /// CHECK: share mint authority PDA.
     #[account(seeds = [b"mint_auth", vault.key().as_ref()], bump = vault.mint_auth_bump)]
     pub mint_auth: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator_fees: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub protocol_fees: Box<Account<'info, TokenAccount>>,
     #[account(mut, token::mint = vault.usdc_mint, token::authority = user)]
     pub user_usdc: Box<Account<'info, TokenAccount>>,
     #[account(mut, token::mint = share_mint)]
@@ -615,20 +807,27 @@ pub struct Deposit<'info> {
 #[derive(Accounts)]
 pub struct Withdraw<'info> {
     pub user: Signer<'info>,
-    #[account(has_one = usdc_vault, has_one = sol_vault, has_one = share_mint)]
+    #[account(mut, has_one = usdc_vault, has_one = base_vault, has_one = share_mint, has_one = creator_fees, has_one = protocol_fees)]
     pub vault: Box<Account<'info, Vault>>,
     #[account(mut)]
     pub usdc_vault: Box<Account<'info, TokenAccount>>,
     #[account(mut)]
-    pub sol_vault: Box<Account<'info, TokenAccount>>,
+    pub base_vault: Box<Account<'info, TokenAccount>>,
     #[account(mut)]
     pub share_mint: Box<Account<'info, Mint>>,
+    /// CHECK: share mint authority PDA.
+    #[account(seeds = [b"mint_auth", vault.key().as_ref()], bump = vault.mint_auth_bump)]
+    pub mint_auth: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator_fees: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub protocol_fees: Box<Account<'info, TokenAccount>>,
     #[account(mut, token::mint = share_mint, token::authority = user)]
     pub user_shares: Box<Account<'info, TokenAccount>>,
     #[account(mut, token::mint = vault.usdc_mint)]
     pub user_usdc: Box<Account<'info, TokenAccount>>,
-    #[account(mut, token::mint = spl_token::native_mint::ID)]
-    pub user_wsol: Box<Account<'info, TokenAccount>>,
+    #[account(mut, token::mint = vault.base_mint)]
+    pub user_base: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
 }
 
@@ -637,21 +836,31 @@ pub struct Withdraw<'info> {
 pub struct Snapshot<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
-    #[account(mut, has_one = usdc_vault, has_one = sol_vault, has_one = template, has_one = tables, has_one = model)]
+    #[account(mut, has_one = usdc_vault, has_one = base_vault, has_one = template, has_one = digits, has_one = model, has_one = share_mint, has_one = creator_fees, has_one = protocol_fees)]
     pub vault: Box<Account<'info, Vault>>,
     pub template: AccountLoader<'info, Template>,
-    pub tables: AccountLoader<'info, Tables>,
+    pub digits: AccountLoader<'info, ModelDigits>,
     pub model: Box<Account<'info, Model>>,
     /// CHECK: Pyth PriceUpdateV2, parsed and checked in pyth::read_price.
     pub price_update: UncheckedAccount<'info>,
     pub usdc_vault: Box<Account<'info, TokenAccount>>,
-    pub sol_vault: Box<Account<'info, TokenAccount>>,
+    pub base_vault: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub share_mint: Box<Account<'info, Mint>>,
+    /// CHECK: share mint authority PDA.
+    #[account(seeds = [b"mint_auth", vault.key().as_ref()], bump = vault.mint_auth_bump)]
+    pub mint_auth: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub creator_fees: Box<Account<'info, TokenAccount>>,
+    #[account(mut)]
+    pub protocol_fees: Box<Account<'info, TokenAccount>>,
     #[account(init, payer = payer, space = 8 + Epoch::INIT_SPACE, seeds = [b"epoch", vault.key().as_ref(), &index.to_le_bytes()], bump)]
     pub epoch: Box<Account<'info, Epoch>>,
     /// CHECK: created by proof-registry::post_job at ["job", vault, index] under the registry program.
     #[account(mut)]
     pub job: UncheckedAccount<'info>,
     pub registry_program: Program<'info, ProofRegistry>,
+    pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }
 
@@ -659,17 +868,17 @@ pub struct Snapshot<'info> {
 pub struct Settle<'info> {
     #[account(mut, has_one = model)]
     pub vault: Box<Account<'info, Vault>>,
-    #[account(mut, has_one = vault, has_one = job, has_one = tables)]
+    #[account(mut, has_one = vault, has_one = job, has_one = template)]
     pub epoch: Box<Account<'info, Epoch>>,
     pub job: AccountLoader<'info, Job>,
-    pub tables: AccountLoader<'info, Tables>,
+    pub template: AccountLoader<'info, Template>,
     pub model: Box<Account<'info, Model>>,
 }
 
 #[derive(Accounts)]
 pub struct Execute<'info> {
     pub keeper: Signer<'info>,
-    #[account(mut, has_one = usdc_vault, has_one = sol_vault, has_one = share_mint)]
+    #[account(mut, has_one = usdc_vault, has_one = base_vault, has_one = share_mint)]
     pub vault: Box<Account<'info, Vault>>,
     #[account(mut, has_one = vault)]
     pub epoch: Box<Account<'info, Epoch>>,
@@ -678,7 +887,7 @@ pub struct Execute<'info> {
     #[account(mut)]
     pub usdc_vault: Box<Account<'info, TokenAccount>>,
     #[account(mut)]
-    pub sol_vault: Box<Account<'info, TokenAccount>>,
+    pub base_vault: Box<Account<'info, TokenAccount>>,
     pub share_mint: Box<Account<'info, Mint>>,
     /// CHECK: Jupiter v6 (or devnet-swap in a devnet build).
     #[account(address = SWAP_PROGRAM)]
@@ -703,12 +912,19 @@ pub struct CloseEpochJob<'info> {
 #[derive(Accounts)]
 pub struct VoidStale<'info> {
     #[account(mut)]
-    pub vault: Account<'info, Vault>,
+    pub vault: Box<Account<'info, Vault>>,
     #[account(mut, has_one = vault)]
-    pub epoch: Account<'info, Epoch>,
+    pub epoch: Box<Account<'info, Epoch>>,
 }
 
 // ---------------- events / errors ----------------
+
+#[event]
+pub struct VaultCreated {
+    pub vault: Pubkey,
+    pub creator: Pubkey,
+    pub base_mint: Pubkey,
+}
 
 #[event]
 pub struct TemplateFrozen {
@@ -729,15 +945,15 @@ pub struct Snapshotted {
     pub vault: Pubkey,
     pub index: u64,
     pub job: Pubkey,
-    pub price_cents: u64,
-    pub sol_pct: u64,
+    pub price: u64,
+    pub base_pct: u64,
 }
 
 #[event]
 pub struct Settled {
     pub vault: Pubkey,
     pub index: u64,
-    pub target_sol_pct: u8,
+    pub target_pct: u8,
 }
 
 #[event]
@@ -808,4 +1024,8 @@ pub enum VaultError {
     FirstDepositTooSmall,
     #[msg("epoch is not executed or voided yet")]
     EpochNotDone,
+    #[msg("fee above the protocol maximum")]
+    FeeTooHigh,
+    #[msg("deposit would exceed the vault's cap")]
+    CapReached,
 }

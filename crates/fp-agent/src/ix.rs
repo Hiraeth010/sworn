@@ -17,14 +17,19 @@ pub fn snapshot(payer: &Pubkey, vault_key: &Pubkey, v: &Vault, price: &Pubkey, i
             payer: *payer,
             vault: *vault_key,
             template: v.template,
-            tables: v.tables,
+            digits: v.digits,
             model: v.model,
             price_update: *price,
             usdc_vault: v.usdc_vault,
-            sol_vault: v.sol_vault,
+            base_vault: v.base_vault,
+            share_mint: v.share_mint,
+            mint_auth: mint_auth_pda(vault_key),
+            creator_fees: v.creator_fees,
+            protocol_fees: v.protocol_fees,
             epoch: epoch_pda(vault_key, index),
             job: job_pda(vault_key, index),
             registry_program: REG,
+            token_program: spl_token::ID,
             system_program: system_program::ID,
         }
         .to_account_metas(None),
@@ -32,14 +37,15 @@ pub fn snapshot(payer: &Pubkey, vault_key: &Pubkey, v: &Vault, price: &Pubkey, i
     }
 }
 
-pub fn settle(vault_key: &Pubkey, v: &Vault, index: u64, tables: &Pubkey) -> Instruction {
+/// `template`: the one the epoch was rendered from (`Epoch::template`).
+pub fn settle(vault_key: &Pubkey, v: &Vault, index: u64, template: &Pubkey) -> Instruction {
     Instruction {
         program_id: VLT,
         accounts: proven_vault::accounts::Settle {
             vault: *vault_key,
             epoch: epoch_pda(vault_key, index),
             job: job_pda(vault_key, index),
-            tables: *tables,
+            template: *template,
             model: v.model,
         }
         .to_account_metas(None),
@@ -81,7 +87,7 @@ pub fn execute(keeper: &Pubkey, vault_key: &Pubkey, v: &Vault, index: u64, price
         epoch: epoch_pda(vault_key, index),
         price_update: *price,
         usdc_vault: v.usdc_vault,
-        sol_vault: v.sol_vault,
+        base_vault: v.base_vault,
         share_mint: v.share_mint,
         jupiter_program: *swap_program,
         token_program: spl_token::ID,

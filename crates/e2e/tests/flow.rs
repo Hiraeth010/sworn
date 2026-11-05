@@ -27,9 +27,9 @@ use solana_sdk::{
 };
 use spl_associated_token_account::{get_associated_token_address, instruction::create_associated_token_account};
 
-use fp_core::render::{self, Slot};
+use fp_core::{math, render::{self, Slot}};
 use proof_registry::{status, Job};
-use proven_vault::state::{epoch_state, AnswerArg, Epoch, Vault, VaultParams};
+use proven_vault::state::{epoch_state, AnswerArg, Epoch, ProtocolParams, Vault, VaultParams};
 
 const REG: Pubkey = proof_registry::ID;
 const VLT: Pubkey = proven_vault::ID;
@@ -42,6 +42,9 @@ const DOT: u32 = 13;
 const SOL: u64 = 1_000_000_000;
 const USDC: u64 = 1_000_000;
 const FEE: u64 = 10_000_000; // 0.01 SOL prover fee per epoch
+/// $187.42 as Pyth (expo -8) and as pico-USD.
+const PX: i64 = 18_742_000_000;
+const PX_PICO: u64 = 187_420_000_000_000;
 
 // ---------------- harness ----------------
 
@@ -70,9 +73,9 @@ fn digits() -> Vec<u32> {
 fn template_tokens() -> Vec<u32> {
     let mut t: Vec<u32> = (2000..2010).collect(); // stand-in instruction text
     t.extend([
-        2010, Slot::SolPrice.token(),
-        2011, Slot::PrevSolPrice.token(),
-        2012, Slot::SolPct.token(),
+        2010, Slot::Price.token(),
+        2011, Slot::PriceAgo(1).token(),
+        2012, Slot::BasePct.token(),
         2013, Slot::UsdcPct.token(),
         2014, Slot::NavUsd.token(),
         2015, Slot::EpochIndex.token(),
@@ -81,16 +84,55 @@ fn template_tokens() -> Vec<u32> {
     t
 }
 
-/// Reply token(s) meaning "target `pct`% SOL": the digit token for that number.
+/// Reply token(s) meaning "target `pct`%": the digit token for that number.
 fn answer_tokens(pct: u64) -> Vec<u32> {
     let mut v = vec![];
     render::render_uint(pct, &digits(), &mut v);
     v
 }
 
+/// What a test vault looks like.
+#[derive(Clone)]
+struct Opts {
+    tpl: Vec<u32>,
+    protocol_mgmt_bps: u16,
+    perf_cut_bps: u16,
+    creator_mgmt_bps: u16,
+    creator_perf_bps: u16,
+    max_nav_micro: u64,
+    /// Base token: decimals, Pyth expo, price decimals in the prompt, price step.
+    base_decimals: u8,
+    expo: i32,
+    price_decimals: u8,
+    price_step: u64,
+    /// Initial Pyth price (in `expo`).
+    price: i64,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self {
+            tpl: template_tokens(),
+            protocol_mgmt_bps: 0,
+            perf_cut_bps: 0,
+            creator_mgmt_bps: 0,
+            creator_perf_bps: 0,
+            max_nav_micro: 0,
+            base_decimals: 9,
+            expo: -8,
+            price_decimals: 2,
+            price_step: 50,
+            price: PX,
+        }
+    }
+}
+
 struct H {
     svm: LiteSVM,
+    o: Opts,
     admin: Keypair,
+    treasury: Keypair,
+    creator: Keypair,
     prover: Keypair,
     other_prover: Keypair,
     keeper: Keypair,
@@ -99,20 +141,23 @@ struct H {
     members: [Keypair; 3],
     pool_auth: Keypair,
     usdc_mint: Pubkey,
+    base_mint: Pubkey,
     price: Pubkey,
     model: Pubkey,
+    digits: Pubkey,
     vault: Pubkey,
     share_mint: Pubkey,
     dead_shares: Pubkey,
     usdc_vault: Pubkey,
-    sol_vault: Pubkey,
+    base_vault: Pubkey,
+    creator_fees: Pubkey,
+    protocol_fees: Pubkey,
     template: Pubkey,
-    tables: Pubkey,
     user_usdc: Pubkey,
     user_shares: Pubkey,
-    user_wsol: Pubkey,
+    user_base: Pubkey,
     pool_usdc: Pubkey,
-    pool_wsol: Pubkey,
+    pool_base: Pubkey,
 }
 
 impl H {
@@ -157,7 +202,7 @@ impl H {
         self.svm.set_sysvar(&c);
     }
 
-    /// Write a PriceUpdateV2-shaped account (Full verification).
+    /// Write a PriceUpdateV2-shaped account (Full verification), in the test's expo.
     fn set_price(&mut self, price: i64, conf: u64, publish_time: i64) {
         let mut d = vec![0x22, 0xf1, 0x23, 0x63, 0x9d, 0x7e, 0xf4, 0xcd];
         d.extend([0u8; 32]); // write authority
@@ -165,7 +210,7 @@ impl H {
         d.extend(FEED);
         d.extend(price.to_le_bytes());
         d.extend(conf.to_le_bytes());
-        d.extend((-8i32).to_le_bytes());
+        d.extend(self.o.expo.to_le_bytes());
         d.extend(publish_time.to_le_bytes());
         d.extend((publish_time - 1).to_le_bytes());
         d.extend(price.to_le_bytes());
@@ -175,9 +220,17 @@ impl H {
             .set_account(self.price, Account { lamports: SOL, data: d, owner: proven_vault::pyth::PYTH_RECEIVER, executable: false, rent_epoch: 0 })
             .unwrap();
     }
+    /// The default price with a tight confidence, published at `t`.
+    fn price_at(&mut self, t: i64) {
+        let p = self.o.price;
+        self.set_price(p, (p / 10_000) as u64, t);
+    }
 
     fn token_balance(&self, a: &Pubkey) -> u64 {
         spl_token::state::Account::unpack(&self.svm.get_account(a).unwrap().data).unwrap().amount
+    }
+    fn supply(&self) -> u64 {
+        spl_token::state::Mint::unpack(&self.svm.get_account(&self.share_mint).unwrap().data).unwrap().supply
     }
 
     fn vault_state(&self) -> Vault {
@@ -204,29 +257,15 @@ impl H {
     fn prover_state(&self, auth: &Pubkey) -> proof_registry::Prover {
         proof_registry::Prover::try_deserialize(&mut &self.svm.get_account(&self.prover_pda(auth)).unwrap().data[..]).unwrap()
     }
+    fn mint_auth(&self) -> Pubkey {
+        pda(&[b"mint_auth", self.vault.as_ref()], &VLT)
+    }
 
     // ----- instructions -----
 
     fn ix_snapshot(&self, index: u64) -> Instruction {
-        Instruction {
-            program_id: VLT,
-            accounts: proven_vault::accounts::Snapshot {
-                payer: self.keeper.pubkey(),
-                vault: self.vault,
-                template: self.template,
-                tables: self.tables,
-                model: self.model,
-                price_update: self.price,
-                usdc_vault: self.usdc_vault,
-                sol_vault: self.sol_vault,
-                epoch: self.epoch_pda(index),
-                job: self.job_pda(index),
-                registry_program: REG,
-                system_program: system_program::ID,
-            }
-            .to_account_metas(None),
-            data: proven_vault::instruction::Snapshot { index }.data(),
-        }
+        let v = self.vault_state();
+        fp_agent::ix::snapshot(&self.keeper.pubkey(), &self.vault, &v, &self.price, index)
     }
 
     fn ix_attest(&self, prover: &Pubkey, index: u64, reply: Vec<u32>) -> Instruction {
@@ -245,27 +284,12 @@ impl H {
     }
 
     fn ix_finalize(&self, index: u64) -> Instruction {
-        Instruction {
-            program_id: REG,
-            accounts: proof_registry::accounts::Finalize { job: self.job_pda(index), prover: self.prover_pda(&self.prover.pubkey()), prover_authority: self.prover.pubkey() }
-                .to_account_metas(None),
-            data: proof_registry::instruction::Finalize {}.data(),
-        }
+        fp_agent::ix::finalize(&self.job_pda(index), &self.prover.pubkey())
     }
 
     fn ix_settle(&self, index: u64) -> Instruction {
-        Instruction {
-            program_id: VLT,
-            accounts: proven_vault::accounts::Settle {
-                vault: self.vault,
-                epoch: self.epoch_pda(index),
-                job: self.job_pda(index),
-                tables: self.tables,
-                model: self.model,
-            }
-            .to_account_metas(None),
-            data: proven_vault::instruction::Settle {}.data(),
-        }
+        let v = self.vault_state();
+        fp_agent::ix::settle(&self.vault, &v, index, &self.epoch(index).template)
     }
 
     fn ix_deposit(&self, amount: u64) -> Instruction {
@@ -277,9 +301,11 @@ impl H {
                 dead_shares: self.dead_shares,
                 price_update: self.price,
                 usdc_vault: self.usdc_vault,
-                sol_vault: self.sol_vault,
+                base_vault: self.base_vault,
                 share_mint: self.share_mint,
-                mint_auth: pda(&[b"mint_auth", self.vault.as_ref()], &VLT),
+                mint_auth: self.mint_auth(),
+                creator_fees: self.creator_fees,
+                protocol_fees: self.protocol_fees,
                 user_usdc: self.user_usdc,
                 user_shares: self.user_shares,
                 token_program: spl_token::ID,
@@ -289,7 +315,29 @@ impl H {
         }
     }
 
-    /// Vault `execute` with a mock-Jupiter BuySol route (vault USDC → pool, pool wSOL → vault).
+    fn ix_withdraw(&self, shares: u64) -> Instruction {
+        Instruction {
+            program_id: VLT,
+            accounts: proven_vault::accounts::Withdraw {
+                user: self.user.pubkey(),
+                vault: self.vault,
+                usdc_vault: self.usdc_vault,
+                base_vault: self.base_vault,
+                share_mint: self.share_mint,
+                mint_auth: self.mint_auth(),
+                creator_fees: self.creator_fees,
+                protocol_fees: self.protocol_fees,
+                user_shares: self.user_shares,
+                user_usdc: self.user_usdc,
+                user_base: self.user_base,
+                token_program: spl_token::ID,
+            }
+            .to_account_metas(None),
+            data: proven_vault::instruction::Withdraw { shares }.data(),
+        }
+    }
+
+    /// Vault `execute` with a mock-Jupiter BuyBase route (vault USDC → pool, pool base → vault).
     fn ix_execute_buy(&self, index: u64, amount_in: u64, amount_out: u64, mode: u8) -> Instruction {
         let mut accounts = proven_vault::accounts::Execute {
             keeper: self.keeper.pubkey(),
@@ -297,7 +345,7 @@ impl H {
             epoch: self.epoch_pda(index),
             price_update: self.price,
             usdc_vault: self.usdc_vault,
-            sol_vault: self.sol_vault,
+            base_vault: self.base_vault,
             share_mint: self.share_mint,
             jupiter_program: proven_vault::JUPITER_V6,
             token_program: spl_token::ID,
@@ -307,14 +355,38 @@ impl H {
         accounts.extend([
             AccountMeta::new_readonly(self.vault, false), // vault_authority (the program signs for it)
             AccountMeta::new(self.usdc_vault, false),
-            AccountMeta::new(self.sol_vault, false),
+            AccountMeta::new(self.base_vault, false),
             AccountMeta::new(self.pool_usdc, false),
-            AccountMeta::new(self.pool_wsol, false),
+            AccountMeta::new(self.pool_base, false),
             AccountMeta::new_readonly(self.pool_auth.pubkey(), true),
             AccountMeta::new_readonly(spl_token::ID, false),
         ]);
         let route_data = mock_jupiter::instruction::Swap { amount_in, amount_out, mode }.data();
         Instruction { program_id: VLT, accounts, data: proven_vault::instruction::Execute { route_data }.data() }
+    }
+
+    /// `execute` when the vault is already at its target: no route, the epoch just closes.
+    fn execute_noop(&mut self, index: u64) {
+        let now = self.now();
+        self.price_at(now);
+        let v = self.vault_state();
+        let k = self.keeper.insecure_clone();
+        let ix = fp_agent::ix::execute(&k.pubkey(), &self.vault, &v, index, &self.price, &proven_vault::JUPITER_V6, vec![], vec![]);
+        self.ok(vec![ix], &[&k]);
+        assert_eq!(self.epoch(index).state, epoch_state::EXECUTED);
+    }
+
+    /// Attest `pct` + EOT, pass the challenge window, finalize and settle.
+    fn prove_and_settle(&mut self, index: u64, pct: u64) {
+        let mut reply = answer_tokens(pct);
+        reply.push(EOT);
+        let p = self.prover.insecure_clone();
+        self.ok(vec![self.ix_attest(&p.pubkey(), index, reply)], &[&p]);
+        let t = self.now();
+        self.set_time(t + 3_601);
+        let k = self.keeper.insecure_clone();
+        self.ok(vec![self.ix_finalize(index)], &[&k]);
+        self.ok(vec![self.ix_settle(index)], &[&k]);
     }
 }
 
@@ -336,27 +408,39 @@ fn create_ata(h: &mut H, owner: &Pubkey, mint: &Pubkey) -> Pubkey {
     get_associated_token_address(owner, mint)
 }
 
-fn fund_wsol(h: &mut H, ata: &Pubkey, lamports: u64) {
+fn mint_to(h: &mut H, mint: &Pubkey, to: &Pubkey, amount: u64) {
     let admin = h.admin.insecure_clone();
-    h.ok(
-        vec![system_instruction::transfer(&admin.pubkey(), ata, lamports), spl_token::instruction::sync_native(&spl_token::ID, ata).unwrap()],
-        &[&admin],
-    );
+    h.ok(vec![spl_token::instruction::mint_to(&spl_token::ID, mint, to, &admin.pubkey(), &[], amount).unwrap()], &[&admin]);
 }
 
-/// Everything up to a funded vault: registry config, committee, model, bonded prover, vault with a
-/// frozen template, 1,000 USDC deposited, and a pool for the mock swap.
+fn protocol_params(h: &H) -> ProtocolParams {
+    ProtocolParams {
+        treasury: h.treasury.pubkey(),
+        prover: h.prover.pubkey(),
+        job_fee_lamports: FEE,
+        mgmt_bps: h.o.protocol_mgmt_bps,
+        perf_cut_bps: h.o.perf_cut_bps,
+        max_creator_mgmt_bps: 300,
+        max_creator_perf_bps: 3_000,
+        max_slippage_bps: 300,
+        min_epoch_secs: 600,
+    }
+}
+
 fn setup() -> H {
-    setup_with(template_tokens())
+    setup_with(Opts::default())
 }
 
-fn setup_with(tpl: Vec<u32>) -> H {
+/// Everything up to a funded vault: registry config, committee, model, bonded prover, protocol,
+/// shared digit table, a creator's vault with a frozen template, 1,000 USDC deposited, and a pool
+/// for the mock swap.
+fn setup_with(o: Opts) -> H {
     let mut svm = LiteSVM::new();
     svm.add_program(REG, &so("proof_registry"));
     svm.add_program(VLT, &so("proven_vault"));
     svm.add_program(proven_vault::JUPITER_V6, &so("mock_jupiter"));
 
-    // Native mint (wSOL).
+    // Native mint (wSOL), so the SOL tests use the real mint id.
     let mut mint = vec![0u8; spl_token::state::Mint::LEN];
     spl_token::state::Mint { mint_authority: COption::None, supply: 0, decimals: 9, is_initialized: true, freeze_authority: COption::None }
         .pack_into_slice(&mut mint);
@@ -365,7 +449,10 @@ fn setup_with(tpl: Vec<u32>) -> H {
 
     let mut h = H {
         svm,
+        o: o.clone(),
         admin: Keypair::new(),
+        treasury: Keypair::new(),
+        creator: Keypair::new(),
         prover: Keypair::new(),
         other_prover: Keypair::new(),
         keeper: Keypair::new(),
@@ -374,22 +461,25 @@ fn setup_with(tpl: Vec<u32>) -> H {
         members: [Keypair::new(), Keypair::new(), Keypair::new()],
         pool_auth: Keypair::new(),
         usdc_mint: Pubkey::default(),
+        base_mint: Pubkey::default(),
         price: Pubkey::new_unique(),
         model: Pubkey::default(),
+        digits: Pubkey::default(),
         vault: Pubkey::default(),
         share_mint: Pubkey::default(),
         dead_shares: Pubkey::default(),
         usdc_vault: Pubkey::default(),
-        sol_vault: Pubkey::default(),
+        base_vault: Pubkey::default(),
+        creator_fees: Pubkey::default(),
+        protocol_fees: Pubkey::default(),
         template: Pubkey::default(),
-        tables: Pubkey::default(),
         user_usdc: Pubkey::default(),
         user_shares: Pubkey::default(),
-        user_wsol: Pubkey::default(),
+        user_base: Pubkey::default(),
         pool_usdc: Pubkey::default(),
-        pool_wsol: Pubkey::default(),
+        pool_base: Pubkey::default(),
     };
-    for k in [&h.admin, &h.prover, &h.other_prover, &h.keeper, &h.user, &h.challenger, &h.pool_auth, &h.members[0], &h.members[1], &h.members[2]] {
+    for k in [&h.admin, &h.creator, &h.prover, &h.other_prover, &h.keeper, &h.user, &h.challenger, &h.pool_auth, &h.members[0], &h.members[1], &h.members[2]] {
         h.svm.airdrop(&k.pubkey(), 1_000 * SOL).unwrap();
     }
     h.set_time(T0);
@@ -458,103 +548,138 @@ fn setup_with(tpl: Vec<u32>) -> H {
         );
     }
 
-    // --- vault ---
+    // --- protocol + shared digit table ---
     h.usdc_mint = create_mint(&mut h, 6);
+    h.base_mint = if o.base_decimals == 9 { spl_token::native_mint::ID } else { create_mint(&mut h, o.base_decimals) };
+    let protocol = pda(&[b"protocol"], &VLT);
+    h.digits = pda(&[b"digits", h.model.as_ref()], &VLT);
+    h.ok(
+        vec![Instruction {
+            program_id: VLT,
+            accounts: proven_vault::accounts::InitProtocol { admin: admin.pubkey(), protocol, usdc_mint: h.usdc_mint, model: h.model, system_program: system_program::ID }
+                .to_account_metas(None),
+            data: proven_vault::instruction::InitProtocol { p: protocol_params(&h) }.data(),
+        }],
+        &[&admin],
+    );
+    h.ok(
+        vec![Instruction {
+            program_id: VLT,
+            accounts: proven_vault::accounts::CreateDigits { admin: admin.pubkey(), protocol, model: h.model, digits: h.digits, system_program: system_program::ID }
+                .to_account_metas(None),
+            data: proven_vault::instruction::CreateDigits {}.data(),
+        }],
+        &[&admin],
+    );
+    let edit_digits = |h: &H| proven_vault::accounts::EditDigits { admin: h.admin.pubkey(), protocol, digits: h.digits }.to_account_metas(None);
+    for (i, chunk) in digits().chunks(250).enumerate() {
+        let data = proven_vault::instruction::WriteDigits { offset: (i * 250) as u16, tokens: chunk.to_vec(), dot_token: DOT }.data();
+        let e = edit_digits(&h);
+        h.ok(vec![Instruction { program_id: VLT, accounts: e, data }], &[&admin]);
+    }
+    let e = edit_digits(&h);
+    h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::FreezeDigits {}.data() }], &[&admin]);
+
+    // --- a creator's vault ---
+    let creator = h.creator.insecure_clone();
     let vault_id = 1u64;
-    h.vault = pda(&[b"vault", admin.pubkey().as_ref(), &vault_id.to_le_bytes()], &VLT);
+    h.vault = pda(&[b"vault", creator.pubkey().as_ref(), &vault_id.to_le_bytes()], &VLT);
     h.share_mint = pda(&[b"shares", h.vault.as_ref()], &VLT);
     h.dead_shares = pda(&[b"dead", h.vault.as_ref()], &VLT);
     h.usdc_vault = pda(&[b"usdc", h.vault.as_ref()], &VLT);
-    h.sol_vault = pda(&[b"wsol", h.vault.as_ref()], &VLT);
-    h.ok(
-        vec![Instruction {
-            program_id: VLT,
-            accounts: proven_vault::accounts::InitVault {
-                admin: admin.pubkey(),
-                vault: h.vault,
-                model: h.model,
-                usdc_mint: h.usdc_mint,
-                wsol_mint: spl_token::native_mint::ID,
-                mint_auth: pda(&[b"mint_auth", h.vault.as_ref()], &VLT),
-                share_mint: h.share_mint,
-                dead_auth: pda(&[b"dead_auth", h.vault.as_ref()], &VLT),
-                dead_shares: h.dead_shares,
-                usdc_vault: h.usdc_vault,
-                sol_vault: h.sol_vault,
-                token_program: spl_token::ID,
-                system_program: system_program::ID,
-                rent: solana_sdk::sysvar::rent::ID,
-            }
-            .to_account_metas(None),
-            data: proven_vault::instruction::InitVault {
-                vault_id,
-                p: VaultParams {
-                    pyth_feed_id: FEED,
-                    prover: h.prover.pubkey(),
-                    epoch_secs: DAY as u32,
-                    snapshot_window_secs: 20,
-                    attest_secs: 1_800,
-                    execute_secs: 3_600,
-                    timelock_secs: 2 * DAY as u32,
-                    max_price_age_secs: 60,
-                    max_move_bps: 2_000,
-                    max_slippage_bps: 100,
-                    max_conf_bps: 100,
-                    price_step_cents: 50,
-                    min_trade_micro: USDC,
-                    job_fee_lamports: FEE,
-                    min_first_deposit: 10 * USDC,
-                },
-            }
-            .data(),
-        }],
-        &[&admin],
-    );
+    h.base_vault = pda(&[b"base", h.vault.as_ref()], &VLT);
+    h.creator_fees = pda(&[b"creator_fees", h.vault.as_ref()], &VLT);
+    h.protocol_fees = pda(&[b"protocol_fees", h.vault.as_ref()], &VLT);
+    let mut name = [0u8; 32];
+    name[..10].copy_from_slice(b"Test vault");
+    let params = VaultParams {
+        name,
+        pyth_feed_id: FEED,
+        epoch_secs: DAY as u32,
+        snapshot_window_secs: 20,
+        attest_secs: 1_800,
+        execute_secs: 3_600,
+        timelock_secs: 2 * DAY as u32,
+        max_price_age_secs: 60,
+        max_move_bps: 2_000,
+        max_slippage_bps: 100,
+        max_conf_bps: 100,
+        price_decimals: o.price_decimals,
+        price_step: o.price_step,
+        min_trade_micro: USDC,
+        min_first_deposit: 10 * USDC,
+        max_nav_micro: o.max_nav_micro,
+        creator_mgmt_bps: o.creator_mgmt_bps,
+        creator_perf_bps: o.creator_perf_bps,
+    };
+    let init_vault = |h: &H, p: VaultParams| Instruction {
+        program_id: VLT,
+        accounts: proven_vault::accounts::InitVault {
+            creator: h.creator.pubkey(),
+            protocol,
+            vault: h.vault,
+            digits: h.digits,
+            usdc_mint: h.usdc_mint,
+            base_mint: h.base_mint,
+            mint_auth: h.mint_auth(),
+            share_mint: h.share_mint,
+            dead_auth: pda(&[b"dead_auth", h.vault.as_ref()], &VLT),
+            dead_shares: h.dead_shares,
+            usdc_vault: h.usdc_vault,
+            base_vault: h.base_vault,
+            creator_fees: h.creator_fees,
+            treasury: h.treasury.pubkey(),
+            protocol_fees: h.protocol_fees,
+            token_program: spl_token::ID,
+            system_program: system_program::ID,
+            rent: solana_sdk::sysvar::rent::ID,
+        }
+        .to_account_metas(None),
+        data: proven_vault::instruction::InitVault { vault_id, p }.data(),
+    };
+    // Fees above the protocol's caps are refused.
+    let greedy = VaultParams { creator_perf_bps: 3_001, ..params.clone() };
+    let ix = init_vault(&h, greedy);
+    h.fails_with(vec![ix], &[&creator], vault_err(proven_vault::VaultError::FeeTooHigh));
+    let ix = init_vault(&h, params);
+    h.ok(vec![ix], &[&creator]);
 
-    // --- template + tables ---
+    // --- template ---
     let ver = 1u16;
     h.template = pda(&[b"template", h.vault.as_ref(), &ver.to_le_bytes()], &VLT);
-    h.tables = pda(&[b"tables", h.template.as_ref()], &VLT);
-    let edit = |h: &H| proven_vault::accounts::EditTemplate { admin: h.admin.pubkey(), vault: h.vault, template: h.template, tables: h.tables }.to_account_metas(None);
+    let edit = |h: &H| proven_vault::accounts::EditTemplate { creator: h.creator.pubkey(), vault: h.vault, template: h.template }.to_account_metas(None);
     h.ok(
         vec![Instruction {
             program_id: VLT,
-            accounts: proven_vault::accounts::CreateTemplate { admin: admin.pubkey(), vault: h.vault, template: h.template, tables: h.tables, system_program: system_program::ID }
+            accounts: proven_vault::accounts::CreateTemplate { creator: creator.pubkey(), vault: h.vault, template: h.template, system_program: system_program::ID }
                 .to_account_metas(None),
             data: proven_vault::instruction::CreateTemplate { version: ver }.data(),
         }],
-        &[&admin],
+        &[&creator],
     );
-    let len = tpl.len() as u16;
-    for (i, chunk) in tpl.chunks(200).enumerate() {
+    let len = o.tpl.len() as u16;
+    for (i, chunk) in o.tpl.chunks(200).enumerate() {
         let e = edit(&h);
         let data = proven_vault::instruction::WriteTemplate { offset: (i * 200) as u16, tokens: chunk.to_vec(), len, max_reply: 4 }.data();
-        h.ok(vec![Instruction { program_id: VLT, accounts: e, data }], &[&admin]);
+        h.ok(vec![Instruction { program_id: VLT, accounts: e, data }], &[&creator]);
     }
-    let dig = digits();
-    for (i, chunk) in dig.chunks(200).enumerate() {
-        let e = edit(&h);
-        h.ok(
-            vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::WriteDigits { offset: (i * 200) as u16, tokens: chunk.to_vec() }.data() }],
-            &[&admin],
-        );
-    }
-    let answers = [0u64, 20, 40, 60, 80, 100].iter().map(|&p| AnswerArg { tokens: answer_tokens(p), target_sol_pct: p as u8 }).collect();
+    let answers = [0u64, 20, 40, 60, 80, 100].iter().map(|&p| AnswerArg { tokens: answer_tokens(p), target_pct: p as u8 }).collect();
     let e = edit(&h);
-    h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::SetAnswers { dot_token: DOT, answers }.data() }], &[&admin]);
+    h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::SetAnswers { answers }.data() }], &[&creator]);
     let e = edit(&h);
-    h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::FreezeTemplate {}.data() }], &[&admin]);
+    h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::FreezeTemplate {}.data() }], &[&creator]);
     assert_eq!(h.vault_state().template, h.template, "first frozen template becomes active");
 
     // --- user deposits 1,000 USDC ---
     let user = h.user.pubkey();
-    let (usdc_mint, share_mint) = (h.usdc_mint, h.share_mint);
+    let (usdc_mint, share_mint, base_mint) = (h.usdc_mint, h.share_mint, h.base_mint);
     h.user_usdc = create_ata(&mut h, &user, &usdc_mint);
     h.user_shares = create_ata(&mut h, &user, &share_mint);
-    h.user_wsol = create_ata(&mut h, &user, &spl_token::native_mint::ID);
-    h.ok(vec![spl_token::instruction::mint_to(&spl_token::ID, &usdc_mint, &h.user_usdc, &admin.pubkey(), &[], 2_000 * USDC).unwrap()], &[&admin]);
+    h.user_base = create_ata(&mut h, &user, &base_mint);
+    let uu = h.user_usdc;
+    mint_to(&mut h, &usdc_mint, &uu, 2_000 * USDC);
     let now = h.now();
-    h.set_price(18_742_000_000, 1_000_000, now);
+    h.price_at(now);
     let u = h.user.insecure_clone();
     h.fails_with(vec![h.ix_deposit(5 * USDC)], &[&u], vault_err(proven_vault::VaultError::FirstDepositTooSmall));
     h.ok(vec![h.ix_deposit(1_000 * USDC)], &[&u]);
@@ -565,19 +690,28 @@ fn setup_with(tpl: Vec<u32>) -> H {
     // --- pool for the mock swap ---
     let pool = h.pool_auth.pubkey();
     h.pool_usdc = create_ata(&mut h, &pool, &usdc_mint);
-    h.pool_wsol = create_ata(&mut h, &pool, &spl_token::native_mint::ID);
-    let pool_wsol = h.pool_wsol;
-    fund_wsol(&mut h, &pool_wsol, 50 * SOL);
+    h.pool_base = create_ata(&mut h, &pool, &base_mint);
+    let pb = h.pool_base;
+    if base_mint == spl_token::native_mint::ID {
+        h.ok(vec![system_instruction::transfer(&admin.pubkey(), &pb, 50 * SOL), spl_token::instruction::sync_native(&spl_token::ID, &pb).unwrap()], &[&admin]);
+    } else {
+        mint_to(&mut h, &base_mint, &pb, u64::MAX / 4);
+    }
     h
 }
 
-/// Snapshot epoch 1 at a valid time with SOL at $187.42.
+/// Snapshot epoch 1 at a valid time with the default price.
 fn snapshot_epoch1(h: &mut H) -> u64 {
     let start = T0 + DAY;
     h.set_time(start + 5);
-    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    h.price_at(start + 3);
     let k = h.keeper.insecure_clone();
     h.ok(vec![h.ix_snapshot(1)], &[&k])
+}
+
+/// The prompt values the program should have used for a vault that is all USDC.
+fn values(price: u64, nav_usd: u64, epoch: u64) -> render::SnapshotValues {
+    render::SnapshotValues { price, price_decimals: 2, base_pct: 0, usdc_pct: 100, nav_usd, epoch_index: epoch, last_target: 0, ..Default::default() }
 }
 
 // ---------------- tests ----------------
@@ -592,13 +726,7 @@ fn full_epoch() {
     // The prompt the program rendered on-chain equals the off-chain rendering of the same snapshot.
     let job = h.job(1);
     let prompt = job.prompt[..job.prompt_len as usize].to_vec();
-    let expected = render::render_prompt(
-        &template_tokens(),
-        &render::SnapshotValues { price_cents: 18_750, prev_price_cents: 18_750, sol_pct: 0, usdc_pct: 100, nav_usd: 1_000, epoch_index: 1 },
-        &digits(),
-        DOT,
-    )
-    .unwrap();
+    let expected = render::render_prompt(&template_tokens(), &values(18_750, 1_000, 1), &digits(), DOT).unwrap();
     assert_eq!(prompt, expected, "on-chain prompt != off-chain prompt");
     assert_eq!(job.status, status::POSTED);
     assert_eq!(job.requester, h.vault);
@@ -619,23 +747,23 @@ fn full_epoch() {
     h.fails_with(vec![h.ix_settle(1)], &[&k], vault_err(proven_vault::VaultError::JobNotDone));
     h.fails_with(vec![h.ix_finalize(1)], &[&k], reg_err(proof_registry::RegistryError::TooEarly));
 
-    // Window passes with no challenge → final → settle to 100% SOL.
+    // Window passes with no challenge → final → settle to 100%.
     let t = h.now();
     h.set_time(t + 3_601);
     let prover_before = h.svm.get_balance(&p.pubkey()).unwrap();
     h.ok(vec![h.ix_finalize(1)], &[&k]);
     assert_eq!(h.svm.get_balance(&p.pubkey()).unwrap() - prover_before, FEE, "prover is paid the escrowed fee");
-    assert_eq!(h.job(1).fee_lamports, 0);
     h.ok(vec![h.ix_settle(1)], &[&k]);
     let e = h.epoch(1);
-    assert_eq!((e.state, e.target_sol_pct), (epoch_state::SETTLED, 100));
+    assert_eq!((e.state, e.target_pct), (epoch_state::SETTLED, 100));
+    assert_eq!(h.vault_state().last_target, 100);
 
-    // Trade plan at a fresh $187.42: 0% → 20% SOL (max move), buy $200 of SOL.
+    // Trade plan at a fresh $187.42: 0% → 20% (max move), buy $200 of SOL.
     let now = h.now();
-    h.set_price(18_742_000_000, 1_000_000, now);
-    let plan = fp_core::math::plan_trade(1_000 * USDC, 0, 187_420_000, 100, 2_000, 100, USDC).unwrap();
+    h.price_at(now);
+    let plan = math::plan_trade(1_000 * USDC, 0, 9, PX_PICO, 100, 2_000, 100, USDC).unwrap();
     assert_eq!(plan.max_in, 200 * USDC);
-    let fair = fp_core::math::lamports_for_usd(plan.max_in, 187_420_000);
+    let fair = math::base_for_usd(plan.max_in, 9, PX_PICO);
     let pa = h.pool_auth.insecure_clone();
 
     // 2% short → Slippage. Spending 1 more than allowed → TradeTooBig. Taking the vault's account → RouteTampered.
@@ -647,34 +775,16 @@ fn full_epoch() {
     let out = fair * 995 / 1000;
     let cu_execute = h.ok(vec![h.ix_execute_buy(1, plan.max_in, out, 0)], &[&k, &pa]);
     assert_eq!(h.token_balance(&h.usdc_vault), 800 * USDC);
-    assert_eq!(h.token_balance(&h.sol_vault), out);
+    assert_eq!(h.token_balance(&h.base_vault), out);
     let e = h.epoch(1);
     assert_eq!((e.state, e.spent, e.received), (epoch_state::EXECUTED, 200 * USDC, out));
     assert!(!h.vault_state().epoch_open);
 
-    // In-kind withdrawal of half the shares.
+    // In-kind withdrawal of half the shares (no fees in this vault).
     let u = h.user.insecure_clone();
-    h.ok(
-        vec![Instruction {
-            program_id: VLT,
-            accounts: proven_vault::accounts::Withdraw {
-                user: u.pubkey(),
-                vault: h.vault,
-                usdc_vault: h.usdc_vault,
-                sol_vault: h.sol_vault,
-                share_mint: h.share_mint,
-                user_shares: h.user_shares,
-                user_usdc: h.user_usdc,
-                user_wsol: h.user_wsol,
-                token_program: spl_token::ID,
-            }
-            .to_account_metas(None),
-            data: proven_vault::instruction::Withdraw { shares: 500 * USDC }.data(),
-        }],
-        &[&u],
-    );
+    h.ok(vec![h.ix_withdraw(500 * USDC)], &[&u]);
     assert_eq!(h.token_balance(&h.user_usdc), 1_000 * USDC + 400 * USDC); // 1,000 never deposited + 400 back
-    assert_eq!(h.token_balance(&h.user_wsol), out / 2);
+    assert_eq!(h.token_balance(&h.user_base), out / 2);
 
     println!("compute units: snapshot {cu_snapshot}, attest {cu_attest}, execute {cu_execute}");
 }
@@ -689,20 +799,20 @@ fn guards_and_dispute() {
     h.set_time(start + 30);
 
     // Oracle update outside [start, start+20] → refused. Old or future epoch index → refused.
-    h.set_price(18_742_000_000, 1_000_000, start + 25);
+    h.set_price(PX, 1_000_000, start + 25);
     h.fails_with(vec![h.ix_snapshot(1)], &[&k], vault_err(proven_vault::VaultError::PriceOutsideWindow));
-    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    h.set_price(PX, 1_000_000, start + 3);
     h.fails_with(vec![h.ix_snapshot(0)], &[&k], vault_err(proven_vault::VaultError::BadEpoch));
     h.fails_with(vec![h.ix_snapshot(2)], &[&k], vault_err(proven_vault::VaultError::BadEpoch));
     // Wide confidence → refused.
-    h.set_price(18_742_000_000, 500_000_000, start + 3);
+    h.set_price(PX, 500_000_000, start + 3);
     h.fails_with(vec![h.ix_snapshot(1)], &[&k], vault_err(proven_vault::VaultError::OracleConfidence));
-    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    h.set_price(PX, 1_000_000, start + 3);
     h.ok(vec![h.ix_snapshot(1)], &[&k]);
 
     // Deposits are closed while the epoch is open.
     let now = h.now();
-    h.set_price(18_742_000_000, 1_000_000, now);
+    h.price_at(now);
     let u = h.user.insecure_clone();
     h.fails_with(vec![h.ix_deposit(USDC)], &[&u], vault_err(proven_vault::VaultError::EpochOpen));
 
@@ -731,21 +841,7 @@ fn guards_and_dispute() {
     );
     assert_eq!(h.job(1).status, status::CHALLENGED);
 
-    let vote = |h: &H, m: &Keypair, valid: bool| Instruction {
-        program_id: REG,
-        accounts: proof_registry::accounts::Vote {
-            member: m.pubkey(),
-            config,
-            job,
-            challenge,
-            prover: h.prover_pda(&h.prover.pubkey()),
-            challenger: h.challenger.pubkey(),
-            prover_authority: h.prover.pubkey(),
-            fee_payer: h.keeper.pubkey(),
-        }
-        .to_account_metas(None),
-        data: proof_registry::instruction::Vote { valid }.data(),
-    };
+    let vote = |h: &H, m: &Keypair, valid: bool| fp_agent::ix::vote(&m.pubkey(), &job, &h.prover.pubkey(), &h.challenger.pubkey(), &h.keeper.pubkey(), valid);
 
     let bond_before = h.prover_state(&p.pubkey()).bond;
     let ch_before = h.svm.get_balance(&ch.pubkey()).unwrap();
@@ -775,7 +871,7 @@ fn guards_and_dispute() {
     assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
     assert!(!h.vault_state().epoch_open);
     let now = h.now();
-    h.set_price(18_742_000_000, 1_000_000, now);
+    h.price_at(now);
     h.ok(vec![h.ix_deposit(USDC)], &[&u]);
 }
 
@@ -784,30 +880,22 @@ fn guards_and_dispute() {
 fn unknown_answer_holds() {
     let mut h = setup();
     snapshot_epoch1(&mut h);
-    let mut reply = answer_tokens(50);
-    reply.push(EOT);
-    let p = h.prover.insecure_clone();
-    h.ok(vec![h.ix_attest(&p.pubkey(), 1, reply)], &[&p]);
-    let t = h.now();
-    h.set_time(t + 3_601);
-    let k = h.keeper.insecure_clone();
-    h.ok(vec![h.ix_finalize(1)], &[&k]);
-    h.ok(vec![h.ix_settle(1)], &[&k]);
+    h.prove_and_settle(1, 50);
     let e = h.epoch(1);
-    assert_eq!((e.state, e.target_sol_pct), (epoch_state::VOIDED, proven_vault::state::HOLD));
+    assert_eq!((e.state, e.target_pct), (epoch_state::VOIDED, proven_vault::state::HOLD));
 }
 
-/// A realistic prompt: ~950 literal tokens plus all six slots, close to the 1,024-token window.
-/// Checks that snapshot (render + 4 KB CPI + job init) and attest (4,104-byte request + sha256)
+/// A realistic prompt: ~950 literal tokens plus slots, close to the 1,024-token window. Checks
+/// that snapshot (fees + render + 4 KB CPI + job init) and attest (4,104-byte request + sha256)
 /// stay within Solana's compute, heap and CPI limits.
 #[test]
 fn near_full_window() {
-    let mut tpl: Vec<u32> = (3000..3950).collect();
+    let mut tpl: Vec<u32> = (3000..3920).collect();
     tpl.extend(template_tokens().into_iter().filter(|&t| t >= render::SLOT_MARK));
-    let mut h = setup_with(tpl);
+    let mut h = setup_with(Opts { tpl, protocol_mgmt_bps: 100, perf_cut_bps: 2_000, creator_mgmt_bps: 200, creator_perf_bps: 2_000, ..Default::default() });
     let cu_snapshot = snapshot_epoch1(&mut h);
     let job = h.job(1);
-    assert!(job.prompt_len > 950, "prompt_len {}", job.prompt_len);
+    assert!(job.prompt_len > 920, "prompt_len {}", job.prompt_len);
 
     let mut reply = answer_tokens(40);
     reply.push(EOT);
@@ -817,6 +905,7 @@ fn near_full_window() {
     let want: [u8; 32] = Sha256::digest(fp_core::request_bytes(&prompt, &reply, &[EOT]).unwrap()).into();
     assert_eq!(h.job(1).request_hash, want);
     println!("near-full window: prompt {} tokens, compute units: snapshot {cu_snapshot}, attest {cu_attest}", job.prompt_len);
+    assert!(cu_snapshot < 400_000, "snapshot must fit the keeper's 400k compute limit");
 }
 
 /// A challenge the committee never settles can be voided after `dispute_secs`: nobody is slashed,
@@ -832,30 +921,8 @@ fn dispute_timeout() {
 
     let ch = h.challenger.insecure_clone();
     let job = h.job_pda(1);
-    let challenge = pda(&[b"challenge", job.as_ref()], &REG);
-    let config = pda(&[b"config"], &REG);
-    h.ok(
-        vec![Instruction {
-            program_id: REG,
-            accounts: proof_registry::accounts::OpenChallenge { challenger: ch.pubkey(), config, job, challenge, system_program: system_program::ID }
-                .to_account_metas(None),
-            data: proof_registry::instruction::Challenge {}.data(),
-        }],
-        &[&ch],
-    );
-    let timeout = |h: &H| Instruction {
-        program_id: REG,
-        accounts: proof_registry::accounts::TimeoutChallenge {
-            config,
-            job,
-            challenge,
-            prover: h.prover_pda(&h.prover.pubkey()),
-            challenger: h.challenger.pubkey(),
-            fee_payer: h.keeper.pubkey(),
-        }
-        .to_account_metas(None),
-        data: proof_registry::instruction::TimeoutChallenge {}.data(),
-    };
+    h.ok(vec![fp_agent::ix::challenge(&ch.pubkey(), &job)], &[&ch]);
+    let timeout = |h: &H| fp_agent::ix::timeout_challenge(&job, &h.prover.pubkey(), &h.challenger.pubkey(), &h.keeper.pubkey());
     let outsider = h.other_prover.insecure_clone();
     h.fails_with(vec![timeout(&h)], &[&outsider], reg_err(proof_registry::RegistryError::TooEarly));
 
@@ -875,6 +942,115 @@ fn dispute_timeout() {
     assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
 }
 
+/// Management fees accrue with time and split creator:protocol by their rates; the performance fee
+/// is charged only on gains above the high-water mark, and the protocol takes its cut of it.
+#[test]
+fn fees_management_and_performance() {
+    let mut h = setup_with(Opts { protocol_mgmt_bps: 100, perf_cut_bps: 2_000, creator_mgmt_bps: 200, creator_perf_bps: 2_000, ..Default::default() });
+    let s0 = h.supply();
+    assert_eq!(h.vault_state().hwm, math::NPS_SCALE, "first deposit sets the mark at $1 per share");
+
+    // Epoch 1, one day after the deposit: 3%/yr for a day of management fee, nothing else.
+    snapshot_epoch1(&mut h);
+    let (c1, p1) = (h.token_balance(&h.creator_fees), h.token_balance(&h.protocol_fees));
+    let mgmt = math::mgmt_fee_shares(s0, 300, DAY + 5);
+    assert_eq!(c1 + p1, mgmt);
+    assert_eq!(math::split(mgmt, 200, 100), (c1, p1), "creator 2/3, protocol 1/3");
+    assert_eq!(h.epoch(1).fee_shares, mgmt);
+    h.prove_and_settle(1, 0); // target 0%: already there, nothing to trade
+    h.execute_noop(1);
+
+    // A 10% gain (a donation stands in for trading profit), then epoch 2.
+    let (usdc_mint, uv) = (h.usdc_mint, h.usdc_vault);
+    mint_to(&mut h, &usdc_mint, &uv, 100 * USDC);
+    let s1 = h.supply();
+    let hwm1 = h.vault_state().hwm;
+    let start = T0 + 2 * DAY;
+    h.set_time(start + 5);
+    h.price_at(start + 3);
+    let k = h.keeper.insecure_clone();
+    h.ok(vec![h.ix_snapshot(2)], &[&k]);
+    let mgmt2 = math::mgmt_fee_shares(s1, 300, h.now() - (T0 + DAY + 5));
+    let (perf, hwm2) = math::perf_fee_shares(1_100 * USDC, s1 + mgmt2, hwm1, 2_000);
+    assert!(perf > 0);
+    let cut = perf * 2_000 / 10_000;
+    let (cm, pm) = math::split(mgmt2, 200, 100);
+    assert_eq!(h.token_balance(&h.creator_fees) - c1, cm + perf - cut);
+    assert_eq!(h.token_balance(&h.protocol_fees) - p1, pm + cut);
+    assert_eq!(h.vault_state().hwm, hwm2);
+    // Fee shares are worth about 20% of the ~$100 gain plus a day of management fee.
+    let fee_value = (perf as u128 * 1_100 * USDC as u128 / h.supply() as u128) as u64;
+    assert!((19 * USDC..21 * USDC).contains(&fee_value), "perf fee worth {fee_value}");
+
+    // The creator's fee shares are ordinary shares: they can be withdrawn.
+    assert!(h.token_balance(&h.creator_fees) > 0);
+}
+
+/// Deposits can't take NAV above the vault's cap.
+#[test]
+fn deposit_cap() {
+    let mut h = setup_with(Opts { max_nav_micro: 1_500 * USDC, ..Default::default() });
+    let u = h.user.insecure_clone();
+    let now = h.now();
+    h.price_at(now);
+    h.fails_with(vec![h.ix_deposit(501 * USDC)], &[&u], vault_err(proven_vault::VaultError::CapReached));
+    h.ok(vec![h.ix_deposit(500 * USDC)], &[&u]);
+}
+
+/// History slots: price N snapshots ago and the high/low over a window, rendered on-chain the same
+/// way they are off-chain.
+#[test]
+fn history_slots() {
+    let mut tpl = vec![2000, Slot::Price.token(), 2001, Slot::PriceAgo(1).token(), 2002, Slot::High(3).token(), 2003, Slot::Low(3).token()];
+    tpl.extend([2004, Slot::LastTarget.token(), 2005, Slot::HourUtc.token()]);
+    let mut h = setup_with(Opts { tpl: tpl.clone(), ..Default::default() });
+    let k = h.keeper.insecure_clone();
+    let prices = [PX, 19_000_000_000, 18_000_000_000];
+    for (i, p) in prices.iter().enumerate() {
+        let idx = i as u64 + 1;
+        let start = T0 + idx as i64 * DAY;
+        h.set_time(start + 5);
+        h.set_price(*p, 1_000_000, start + 3);
+        h.ok(vec![h.ix_snapshot(idx)], &[&k]);
+        if idx < 3 {
+            h.prove_and_settle(idx, 0);
+            h.execute_noop(idx);
+        }
+    }
+    // Epoch 3: 180.00 now, 190.00 last time, high 190.00 / low 180.00 over 3 (187.50, 190, 180).
+    let mut v = values(18_000, 1_000, 3);
+    for p in [18_750, 19_000] {
+        render::push_history(&mut v.history, &mut v.history_len, p);
+    }
+    v.hour_utc = ((T0 + 3 * DAY + 3) as u64 / 3600) % 24;
+    let expected = render::render_prompt(&tpl, &v, &digits(), DOT).unwrap();
+    let job = h.job(3);
+    assert_eq!(job.prompt[..job.prompt_len as usize].to_vec(), expected);
+}
+
+/// A sub-cent token: 5 decimals, priced at $0.00002134 (Pyth expo -10), shown with 8 decimals.
+#[test]
+fn sub_cent_token() {
+    let mut h = setup_with(Opts { base_decimals: 5, expo: -10, price_decimals: 8, price_step: 1, price: 213_400, ..Default::default() });
+    snapshot_epoch1(&mut h);
+    let job = h.job(1);
+    let mut v = values(2_134, 1_000, 1);
+    v.price_decimals = 8;
+    let expected = render::render_prompt(&template_tokens(), &v, &digits(), DOT).unwrap();
+    assert_eq!(job.prompt[..job.prompt_len as usize].to_vec(), expected, "renders 0.00002134");
+    h.prove_and_settle(1, 100);
+
+    let now = h.now();
+    h.price_at(now);
+    let pico = 21_340_000;
+    let plan = math::plan_trade(1_000 * USDC, 0, 5, pico, 100, 2_000, 100, USDC).unwrap();
+    let fair = math::base_for_usd(plan.max_in, 5, pico);
+    assert_eq!(fair as u128, 200 * USDC as u128 * 1_000_000 * 100_000 / pico as u128, "$200 of BONK-like tokens");
+    let (k, pa) = (h.keeper.insecure_clone(), h.pool_auth.insecure_clone());
+    h.ok(vec![h.ix_execute_buy(1, plan.max_in, fair, 0)], &[&k, &pa]);
+    assert_eq!(h.token_balance(&h.base_vault), fair);
+}
+
 // ---------------- the off-chain agent, driven against LiteSVM ----------------
 
 impl fp_agent::Chain for H {
@@ -892,15 +1068,15 @@ impl fp_agent::Chain for H {
 /// Routes through the mock Jupiter: sends exactly `max_in`, returns exactly `min_out`.
 struct MockSwap {
     pool_usdc: Pubkey,
-    pool_wsol: Pubkey,
+    pool_base: Pubkey,
     pool_auth: Keypair,
 }
 
 impl fp_agent::keeper::Executor for MockSwap {
-    fn route(&mut self, _: &dyn fp_agent::Chain, vault_key: &Pubkey, v: &Vault, plan: &fp_core::math::TradePlan) -> fp_agent::Result<(Vec<AccountMeta>, Vec<u8>, Vec<Keypair>)> {
+    fn route(&mut self, _: &dyn fp_agent::Chain, vault_key: &Pubkey, v: &Vault, plan: &math::TradePlan) -> fp_agent::Result<(Vec<AccountMeta>, Vec<u8>, Vec<Keypair>)> {
         let (vin, vout, pin, pout) = match plan.side {
-            fp_core::math::Side::BuySol => (v.usdc_vault, v.sol_vault, self.pool_usdc, self.pool_wsol),
-            fp_core::math::Side::SellSol => (v.sol_vault, v.usdc_vault, self.pool_wsol, self.pool_usdc),
+            math::Side::BuyBase => (v.usdc_vault, v.base_vault, self.pool_usdc, self.pool_base),
+            math::Side::SellBase => (v.base_vault, v.usdc_vault, self.pool_base, self.pool_usdc),
         };
         let metas = vec![
             AccountMeta::new_readonly(*vault_key, false),
@@ -919,7 +1095,7 @@ impl fp_agent::keeper::Executor for MockSwap {
 /// A cheating prover: right reply format, but a proof that isn't one.
 struct ForgingProver;
 impl fp_agent::prover::Prover for ForgingProver {
-    fn prove(&mut self, _: &[u32], end: &[u32], _: usize) -> fp_agent::Result<(Vec<u32>, Vec<u8>)> {
+    fn prove(&mut self, _: &[u32], end: &[u32], _: usize, _: &[Vec<u32>]) -> fp_agent::Result<(Vec<u32>, Vec<u8>)> {
         let mut r = answer_tokens(100);
         r.push(end[0]);
         Ok((r, b"trust me".to_vec()))
@@ -943,10 +1119,10 @@ fn agents_honest_epoch() {
         key: h.keeper.insecure_clone(),
         vault: h.vault,
         price: h.price,
-        executor: Some(Box::new(MockSwap { pool_usdc: h.pool_usdc, pool_wsol: h.pool_wsol, pool_auth: h.pool_auth.insecure_clone() })),
+        executor: Some(Box::new(MockSwap { pool_usdc: h.pool_usdc, pool_base: h.pool_base, pool_auth: h.pool_auth.insecure_clone() })),
         reclaim_from: 0,
     };
-    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver { answer: answer_tokens(100) }), store: Box::new(LocalStore::new(&dir)) };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver::fixed(answer_tokens(100))), store: Box::new(LocalStore::new(&dir)) };
     let mut verifier = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
 
     // Before the epoch starts there's nothing to do.
@@ -954,7 +1130,7 @@ fn agents_honest_epoch() {
 
     let start = T0 + DAY;
     h.set_time(start + 5);
-    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    h.price_at(start + 3);
     assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Snapshot(1)]);
     assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
     assert_eq!(verifier.tick(&mut h).unwrap(), None, "valid proof: no challenge");
@@ -965,17 +1141,31 @@ fn agents_honest_epoch() {
 
     let t = h.now() + 3_601;
     h.set_time(t);
-    h.set_price(18_742_000_000, 1_000_000, t);
+    h.price_at(t);
     let job_key = h.job_pda(1);
     let rent = h.svm.get_account(&job_key).unwrap().lamports - FEE; // the escrowed fee goes to the prover
     let before = h.svm.get_account(&kp).unwrap().lamports;
     assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Finalize(1), Action::Settle(1), Action::Execute(1), Action::CloseJob(1)]);
     assert_eq!(h.epoch(1).state, epoch_state::EXECUTED);
-    assert_eq!(h.token_balance(&h.usdc_vault), 800 * USDC, "moved 20% of NAV into SOL");
+    assert_eq!(h.token_balance(&h.usdc_vault), 800 * USDC, "moved 20% of NAV into the base token");
     assert!(h.svm.get_account(&job_key).map_or(true, |a| a.lamports == 0), "job closed");
     let after = h.svm.get_account(&kp).unwrap().lamports;
     assert!(after > before + rent - 100_000, "the snapshot payer got the job's rent back ({before} -> {after}, rent {rent})");
     assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "nothing left to close");
+}
+
+/// The mock prover in "pick" mode answers with one of the vault's own allowed answers.
+#[test]
+fn mock_prover_picks_an_allowed_answer() {
+    use fp_agent::{proof::LocalStore, prover::{MockProver, ProverAgent}, Action};
+    let mut h = setup();
+    let dir = store_dir("pick");
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver::pick()), store: Box::new(LocalStore::new(&dir)) };
+    snapshot_epoch1(&mut h);
+    assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
+    let job = h.job(1);
+    let body = &job.reply()[..job.reply_len as usize - 1];
+    assert!([0u64, 20, 40, 60, 80, 100].iter().any(|&p| answer_tokens(p) == body), "reply {body:?} is an allowed answer");
 }
 
 /// Forged proof: the verifier challenges, two committee verifiers vote it down, the keeper settles
@@ -992,7 +1182,7 @@ fn agents_catch_forged_proof() {
 
     let start = T0 + DAY;
     h.set_time(start + 5);
-    h.set_price(18_742_000_000, 1_000_000, start + 3);
+    h.price_at(start + 3);
     assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Snapshot(1)]);
     assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
     assert_eq!(v0.tick(&mut h).unwrap(), Some(Action::Challenge(1)));

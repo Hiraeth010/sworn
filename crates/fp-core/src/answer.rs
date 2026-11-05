@@ -12,8 +12,8 @@ pub const MAX_ANSWER_TOKENS: usize = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Hold,
-    /// Target SOL weight, in whole percent (0..=100).
-    TargetSolPct(u8),
+    /// Target base-token weight, in whole percent (0..=100).
+    TargetPct(u8),
 }
 
 /// An allowed answer: `tokens[..len]`, then an end token.
@@ -21,7 +21,7 @@ pub enum Action {
 pub struct AnswerSpec {
     pub tokens: [u32; MAX_ANSWER_TOKENS],
     pub len: u8,
-    pub target_sol_pct: u8,
+    pub target_pct: u8,
 }
 
 pub fn parse_reply(reply: &[u32], end_tokens: &[u32], answers: &[AnswerSpec]) -> Action {
@@ -32,7 +32,7 @@ pub fn parse_reply(reply: &[u32], end_tokens: &[u32], answers: &[AnswerSpec]) ->
     answers
         .iter()
         .find(|a| a.len as usize == body.len() && a.len > 0 && &a.tokens[..a.len as usize] == body)
-        .map(|a| Action::TargetSolPct(a.target_sol_pct.min(100)))
+        .map(|a| Action::TargetPct(a.target_pct.min(100)))
         .unwrap_or(Action::Hold)
 }
 
@@ -43,15 +43,15 @@ mod tests {
 
     fn answers() -> [AnswerSpec; 2] {
         [
-            AnswerSpec { tokens: [40, 0, 0, 0], len: 1, target_sol_pct: 40 },
-            AnswerSpec { tokens: [61, 62, 0, 0], len: 2, target_sol_pct: 100 },
+            AnswerSpec { tokens: [40, 0, 0, 0], len: 1, target_pct: 40 },
+            AnswerSpec { tokens: [61, 62, 0, 0], len: 2, target_pct: 100 },
         ]
     }
 
     #[test]
     fn parses_known_answers() {
-        assert_eq!(parse_reply(&[40, EOT], &[EOT], &answers()), Action::TargetSolPct(40));
-        assert_eq!(parse_reply(&[61, 62, EOT], &[EOT], &answers()), Action::TargetSolPct(100));
+        assert_eq!(parse_reply(&[40, EOT], &[EOT], &answers()), Action::TargetPct(40));
+        assert_eq!(parse_reply(&[61, 62, EOT], &[EOT], &answers()), Action::TargetPct(100));
     }
 
     #[test]
