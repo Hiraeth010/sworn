@@ -1,7 +1,8 @@
 //! Off-chain agent for the verifiable AI agent network.
 //!
 //! Three roles, each a `tick` that looks at chain state and sends whatever transaction is due:
-//! - [`keeper`]: snapshot each epoch, finalize/expire jobs, settle, void stale epochs.
+//! - [`keeper`]: snapshot each epoch, finalize/expire jobs, settle, void stale epochs, close
+//!   finished jobs to get their rent back.
 //! - [`prover`]: for a job assigned to us, run the model + FlashProve, store the proof, attest.
 //! - [`verifier`]: re-check every attestation; challenge bad ones; vote on challenges if on the committee.
 //!
@@ -28,6 +29,8 @@ pub enum Action {
     Settle(u64),
     Execute(u64),
     VoidStale(u64),
+    /// Closed a finished epoch's job, returning its rent.
+    CloseJob(u64),
     Attest(u64),
     Challenge(u64),
     Vote(u64, bool),

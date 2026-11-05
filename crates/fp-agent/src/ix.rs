@@ -47,6 +47,23 @@ pub fn settle(vault_key: &Pubkey, v: &Vault, index: u64, tables: &Pubkey) -> Ins
     }
 }
 
+/// Close a finished epoch's job; the rent goes to the job's fee payer.
+pub fn close_job(vault_key: &Pubkey, index: u64, rent_to: &Pubkey) -> Instruction {
+    let job = job_pda(vault_key, index);
+    Instruction {
+        program_id: VLT,
+        accounts: proven_vault::accounts::CloseEpochJob {
+            vault: *vault_key,
+            epoch: epoch_pda(vault_key, index),
+            job,
+            rent_to: *rent_to,
+            registry_program: REG,
+        }
+        .to_account_metas(None),
+        data: proven_vault::instruction::CloseJob {}.data(),
+    }
+}
+
 pub fn void_stale(vault_key: &Pubkey, index: u64) -> Instruction {
     Instruction {
         program_id: VLT,

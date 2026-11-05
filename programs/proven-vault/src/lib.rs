@@ -486,6 +486,26 @@ pub mod proven_vault {
         close_epoch(&mut ctx.accounts.vault, &mut ctx.accounts.epoch, epoch_state::VOIDED);
         Ok(())
     }
+
+    /// Give back a finished epoch's job rent (~0.03 SOL) to whoever paid for the snapshot.
+    /// Permissionless, but only once the epoch is executed or voided: the vault never reads the job
+    /// again after that. The epoch account keeps the decision; the job's events stay in history.
+    pub fn close_job(ctx: Context<CloseEpochJob>) -> Result<()> {
+        let e = &ctx.accounts.epoch;
+        require!(e.state == epoch_state::EXECUTED || e.state == epoch_state::VOIDED, VaultError::EpochNotDone);
+        let v = &ctx.accounts.vault;
+        let id = v.vault_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[b"vault", v.admin.as_ref(), &id, &[v.bump]];
+        proof_registry::cpi::close_job(CpiContext::new_with_signer(
+            ctx.accounts.registry_program.to_account_info(),
+            proof_registry::cpi::accounts::CloseJob {
+                requester: ctx.accounts.vault.to_account_info(),
+                job: ctx.accounts.job.to_account_info(),
+                rent_to: ctx.accounts.rent_to.to_account_info(),
+            },
+            &[seeds],
+        ))
+    }
 }
 
 // ---------------- helpers ----------------
@@ -667,6 +687,20 @@ pub struct Execute<'info> {
 }
 
 #[derive(Accounts)]
+pub struct CloseEpochJob<'info> {
+    pub vault: Box<Account<'info, Vault>>,
+    #[account(has_one = vault, has_one = job)]
+    pub epoch: Box<Account<'info, Epoch>>,
+    /// CHECK: the epoch's job; proof-registry checks its status, requester and payee.
+    #[account(mut)]
+    pub job: UncheckedAccount<'info>,
+    /// CHECK: the job's fee payer (who paid its rent); checked by proof-registry.
+    #[account(mut)]
+    pub rent_to: UncheckedAccount<'info>,
+    pub registry_program: Program<'info, ProofRegistry>,
+}
+
+#[derive(Accounts)]
 pub struct VoidStale<'info> {
     #[account(mut)]
     pub vault: Account<'info, Vault>,
@@ -772,4 +806,6 @@ pub enum VaultError {
     Math,
     #[msg("first deposit below the minimum")]
     FirstDepositTooSmall,
+    #[msg("epoch is not executed or voided yet")]
+    EpochNotDone,
 }

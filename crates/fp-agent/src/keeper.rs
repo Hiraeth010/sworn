@@ -89,6 +89,8 @@ pub struct Keeper {
     pub vault: Pubkey,
     pub price: Pubkey,
     pub executor: Option<Box<dyn Executor>>,
+    /// First epoch index that may still have a job to close (0 = scan from the start).
+    pub reclaim_from: u64,
 }
 
 impl Keeper {
@@ -101,7 +103,60 @@ impl Keeper {
                 None => break,
             }
         }
+        // Reclaiming is housekeeping: a failure there is logged, never hides the epoch steps above.
+        for _ in 0..4 {
+            match self.reclaim(c) {
+                Ok(Some(a)) => done.push(a),
+                Ok(None) => break,
+                Err(e) => {
+                    eprintln!("keeper: reclaim: {}", e.lines().next().unwrap_or(""));
+                    break;
+                }
+            }
+        }
         Ok(done)
+    }
+
+    /// Close the job of the oldest finished epoch that still has one, so its rent (~0.03 SOL)
+    /// comes back to whoever paid for the snapshot. A job left unfinished by a voided epoch is
+    /// finalized or expired first; one under challenge waits for the committee.
+    fn reclaim(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
+        let v = state::vault(c, &self.vault)?;
+        let now = c.now();
+        while self.reclaim_from.max(1) < v.next_epoch {
+            let idx = self.reclaim_from.max(1);
+            if v.epoch_open && idx == v.open_epoch {
+                return Ok(None);
+            }
+            let job_key = state::job_pda(&self.vault, idx);
+            let epoch_key = state::epoch_pda(&self.vault, idx);
+            if c.account(&epoch_key).is_none() || c.account(&job_key).is_none() {
+                self.reclaim_from = idx + 1; // epoch skipped, or job already closed
+                continue;
+            }
+            let e = state::epoch(c, &epoch_key)?;
+            if e.state != epoch_state::EXECUTED && e.state != epoch_state::VOIDED {
+                return Ok(None);
+            }
+            let job = state::job(c, &job_key)?;
+            return match job.status {
+                status::FINAL | status::REJECTED | status::EXPIRED | status::VOIDED => {
+                    c.send(vec![ix::close_job(&self.vault, idx, &job.fee_payer)], &[&self.key])?;
+                    self.reclaim_from = idx + 1;
+                    Ok(Some(Action::CloseJob(idx)))
+                }
+                status::ATTESTED if now >= job.challenge_end => {
+                    c.send(vec![ix::finalize(&job_key, &job.prover)], &[&self.key])?;
+                    Ok(Some(Action::Finalize(idx)))
+                }
+                status::POSTED if now > job.attest_deadline => {
+                    c.send(vec![ix::expire(&job_key, &job.fee_payer)], &[&self.key])?;
+                    Ok(Some(Action::Expire(idx)))
+                }
+                _ => Ok(None), // still in its window or under challenge
+            };
+        }
+        Ok(None)
     }
 
     fn step(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {

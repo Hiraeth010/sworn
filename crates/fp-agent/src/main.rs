@@ -78,7 +78,7 @@ fn main() {
             let price = a.pubkey("--price");
             let executor: Option<Box<dyn fp_agent::keeper::Executor>> =
                 a.flags.get("--devnet-swap").map(|_| Box::new(fp_agent::keeper::DevnetSwap { pool: a.pubkey("--devnet-swap"), price }) as _);
-            let mut k = Keeper { key, vault, price, executor };
+            let mut k = Keeper { key, vault, price, executor, reclaim_from: 0 };
             Box::new(move |c| k.tick(c))
         }
         "prover" => {

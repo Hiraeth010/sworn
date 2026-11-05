@@ -944,6 +944,7 @@ fn agents_honest_epoch() {
         vault: h.vault,
         price: h.price,
         executor: Some(Box::new(MockSwap { pool_usdc: h.pool_usdc, pool_wsol: h.pool_wsol, pool_auth: h.pool_auth.insecure_clone() })),
+        reclaim_from: 0,
     };
     let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver { answer: answer_tokens(100) }), store: Box::new(LocalStore::new(&dir)) };
     let mut verifier = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
@@ -958,13 +959,23 @@ fn agents_honest_epoch() {
     assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
     assert_eq!(verifier.tick(&mut h).unwrap(), None, "valid proof: no challenge");
     assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "still inside the challenge window");
+    let k = h.keeper.insecure_clone();
+    let kp = k.pubkey();
+    h.fails_with(vec![fp_agent::ix::close_job(&h.vault, 1, &kp)], &[&k], vault_err(proven_vault::VaultError::EpochNotDone));
 
     let t = h.now() + 3_601;
     h.set_time(t);
     h.set_price(18_742_000_000, 1_000_000, t);
-    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Finalize(1), Action::Settle(1), Action::Execute(1)]);
+    let job_key = h.job_pda(1);
+    let rent = h.svm.get_account(&job_key).unwrap().lamports - FEE; // the escrowed fee goes to the prover
+    let before = h.svm.get_account(&kp).unwrap().lamports;
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Finalize(1), Action::Settle(1), Action::Execute(1), Action::CloseJob(1)]);
     assert_eq!(h.epoch(1).state, epoch_state::EXECUTED);
     assert_eq!(h.token_balance(&h.usdc_vault), 800 * USDC, "moved 20% of NAV into SOL");
+    assert!(h.svm.get_account(&job_key).map_or(true, |a| a.lamports == 0), "job closed");
+    let after = h.svm.get_account(&kp).unwrap().lamports;
+    assert!(after > before + rent - 100_000, "the snapshot payer got the job's rent back ({before} -> {after}, rent {rent})");
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "nothing left to close");
 }
 
 /// Forged proof: the verifier challenges, two committee verifiers vote it down, the keeper settles
@@ -974,7 +985,7 @@ fn agents_catch_forged_proof() {
     use fp_agent::{keeper::Keeper, proof::LocalStore, prover::ProverAgent, verifier::{MockVerifier, VerifierAgent}, Action};
     let mut h = setup();
     let dir = store_dir("forged");
-    let mut keeper = Keeper { key: h.keeper.insecure_clone(), vault: h.vault, price: h.price, executor: None };
+    let mut keeper = Keeper { key: h.keeper.insecure_clone(), vault: h.vault, price: h.price, executor: None, reclaim_from: 0 };
     let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(ForgingProver), store: Box::new(LocalStore::new(&dir)) };
     let mut v0 = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
     let mut v1 = VerifierAgent::new(h.members[1].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), false);
@@ -989,6 +1000,14 @@ fn agents_catch_forged_proof() {
     assert_eq!(v0.tick(&mut h).unwrap(), None, "one vote each");
     assert_eq!(v1.tick(&mut h).unwrap(), Some(Action::Vote(1, false)));
     assert_eq!(h.job(1).status, status::REJECTED);
-    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Settle(1)]);
+    // Only the requester (the vault, through its own instruction) may close a job.
+    let k = h.keeper.insecure_clone();
+    let direct = Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::CloseJob { requester: k.pubkey(), job: h.job_pda(1), rent_to: k.pubkey() }.to_account_metas(None),
+        data: proof_registry::instruction::CloseJob {}.data(),
+    };
+    h.fails_with(vec![direct], &[&k], reg_err(proof_registry::RegistryError::WrongRequester));
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Settle(1), Action::CloseJob(1)]);
     assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
 }

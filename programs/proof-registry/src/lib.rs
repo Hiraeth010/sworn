@@ -328,6 +328,23 @@ pub mod proof_registry {
         release_fee(&job_ai, &ctx.accounts.fee_payer, &mut j)?;
         Ok(())
     }
+
+    /// Close a finished job (final, rejected, expired or voided; its fee already paid out) and
+    /// return its rent to whoever paid for it. Only the requester can close: it decides when it no
+    /// longer needs the record, so nobody else can delete a result before the requester has read it.
+    /// The job's events stay in the transaction history.
+    pub fn close_job(ctx: Context<CloseJob>) -> Result<()> {
+        let j = ctx.accounts.job.load()?;
+        require!(
+            matches!(j.status, status::FINAL | status::REJECTED | status::EXPIRED | status::VOIDED),
+            RegistryError::WrongStatus
+        );
+        require!(j.fee_lamports == 0, RegistryError::WrongStatus);
+        require_keys_eq!(ctx.accounts.requester.key(), j.requester, RegistryError::WrongRequester);
+        require_keys_eq!(ctx.accounts.rent_to.key(), j.fee_payer, RegistryError::WrongPayee);
+        emit!(JobClosed { job: ctx.accounts.job.key(), requester: j.requester, job_id: j.job_id });
+        Ok(())
+    }
 }
 
 // ---------- helpers ----------
@@ -573,6 +590,16 @@ pub struct PostJob<'info> {
 }
 
 #[derive(Accounts)]
+pub struct CloseJob<'info> {
+    pub requester: Signer<'info>,
+    #[account(mut, close = rent_to)]
+    pub job: AccountLoader<'info, Job>,
+    /// CHECK: must equal job.fee_payer, who paid the job's rent.
+    #[account(mut)]
+    pub rent_to: AccountInfo<'info>,
+}
+
+#[derive(Accounts)]
 pub struct Attest<'info> {
     pub authority: Signer<'info>,
     #[account(seeds = [b"config"], bump = config.bump)]
@@ -661,6 +688,13 @@ pub struct Expire<'info> {
 // ---------- events / errors ----------
 
 #[event]
+pub struct JobClosed {
+    pub job: Pubkey,
+    pub requester: Pubkey,
+    pub job_id: u64,
+}
+
+#[event]
 pub struct JobPosted {
     pub job: Pubkey,
     pub requester: Pubkey,
@@ -744,4 +778,6 @@ pub enum RegistryError {
     Overflow,
     #[msg("payout account does not match the job")]
     WrongPayee,
+    #[msg("signer is not the job's requester")]
+    WrongRequester,
 }
