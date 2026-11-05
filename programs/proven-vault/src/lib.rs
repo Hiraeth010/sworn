@@ -413,7 +413,9 @@ pub mod proven_vault {
             prompt,
             max_reply,
             v.attest_secs,
-            v.prover,
+            // The protocol's current prover policy (Pubkey::default = any bonded prover), so proving
+            // can be opened for every vault at once. Vault.prover is the value at creation, kept for reference.
+            ctx.accounts.protocol.prover,
             v.job_fee_lamports,
         )?;
 
@@ -838,6 +840,8 @@ pub struct Withdraw<'info> {
 pub struct Snapshot<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
+    #[account(seeds = [b"protocol"], bump = protocol.bump)]
+    pub protocol: Box<Account<'info, Protocol>>,
     #[account(mut, has_one = usdc_vault, has_one = base_vault, has_one = template, has_one = digits, has_one = model, has_one = share_mint, has_one = creator_fees, has_one = protocol_fees)]
     pub vault: Box<Account<'info, Vault>>,
     pub template: AccountLoader<'info, Template>,

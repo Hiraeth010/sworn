@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { getVault } from "@/lib/vaults";
-import { usd, pct, epochLabel, explorer, short, fmtPrice, promptPriceUsd, units, HOLD, FLAGSHIP } from "@/lib/program";
+import Link from "next/link";
+import { PublicKey } from "@solana/web3.js";
+import { usd, pct, epochLabel, explorer, short, fmtPrice, promptPriceUsd, units, HOLD, FLAGSHIP, pdas } from "@/lib/program";
 import { PromptSheet } from "@/components/statement";
 import { VaultActions } from "@/components/vault-actions";
 import { Ago, NextEpoch } from "@/components/time";
@@ -162,6 +164,11 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
                         <span className="text-faint">simulated</span>
                       ) : (
                         <span className="text-faint">—</span>
+                      )}
+                      {e.proofKind !== "none" && (
+                        <Link href={`/verify/${pdas.job(new PublicKey(v.address), e.index).toBase58()}`} className="link ml-2 font-sans text-[12px] text-muted">
+                          check
+                        </Link>
                       )}
                     </td>
                     <td className={`py-3 font-sans ${e.state === "executed" ? "text-ok" : "text-faint"}`}>{stateText[e.state]}</td>

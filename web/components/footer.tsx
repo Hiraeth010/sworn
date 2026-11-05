@@ -13,6 +13,18 @@ export function Footer() {
           <Link href="/create" className="hover:text-fg">
             Create a vault
           </Link>
+          <Link href="/agents" className="hover:text-fg">
+            Agents
+          </Link>
+          <Link href="/verify" className="hover:text-fg">
+            Check a proof
+          </Link>
+          <Link href="/provers" className="hover:text-fg">
+            Run a prover
+          </Link>
+          <Link href="/status" className="hover:text-fg">
+            Status
+          </Link>
           <span>Running on Solana devnet</span>
         </div>
       </div>

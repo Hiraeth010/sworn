@@ -876,6 +876,29 @@ fn guards_and_dispute() {
     h.ok(vec![h.ix_deposit(USDC)], &[&u]);
 }
 
+/// Opening proving (protocol prover = any) applies to existing vaults at their next snapshot:
+/// another bonded prover may then answer.
+#[test]
+fn open_proving() {
+    let mut h = setup();
+    let admin = h.admin.insecure_clone();
+    let mut p = protocol_params(&h);
+    p.prover = Pubkey::default();
+    let ix = Instruction {
+        program_id: VLT,
+        accounts: proven_vault::accounts::AdminProtocol { admin: admin.pubkey(), protocol: pda(&[b"protocol"], &VLT) }.to_account_metas(None),
+        data: proven_vault::instruction::UpdateProtocol { p, new_admin: admin.pubkey() }.data(),
+    };
+    h.ok(vec![ix], &[&admin]);
+    snapshot_epoch1(&mut h);
+    assert_eq!(h.job(1).assigned_prover, Pubkey::default(), "any bonded prover");
+    let mut reply = answer_tokens(40);
+    reply.push(EOT);
+    let op = h.other_prover.insecure_clone();
+    h.ok(vec![h.ix_attest(&op.pubkey(), 1, reply)], &[&op]);
+    assert_eq!(h.job(1).prover, op.pubkey());
+}
+
 /// A reply the answer table doesn't know (here "50") is a HOLD, not a trade.
 #[test]
 fn unknown_answer_holds() {

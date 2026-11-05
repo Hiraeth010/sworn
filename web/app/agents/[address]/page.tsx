@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { getAgent, type DecisionView } from "@/lib/agents-data";
-import { actionLabel, KIND } from "@/lib/agent";
+import Link from "next/link";
+import { PublicKey } from "@solana/web3.js";
+import { actionLabel, KIND, agentPdas } from "@/lib/agent";
 import { explorer, short, usd, units, tokenByMint, MODEL_COMMITMENT } from "@/lib/program";
 import { Turns } from "@/components/statement";
 import { Ago } from "@/components/time";
@@ -147,6 +149,13 @@ async function AgentView({ params }: { params: Promise<{ address: string }> }) {
                 <span className={`text-right text-[13px] ${d.state === "executed" ? "text-ok" : d.state === "skipped" ? "text-red" : "text-faint"}`}>{stateText[d.state]}</span>
               </summary>
               <div className="mt-2 max-w-3xl">
+                {d.state !== "requested" && d.proofKind !== "none" && (
+                  <p className="mb-2 text-[13px]">
+                    <Link href={`/verify/${agentPdas.job(new PublicKey(a.address), d.index).toBase58()}`} className="link text-muted">
+                      Check this decision: request file, proof hash, how to verify
+                    </Link>
+                  </p>
+                )}
                 {d.turns ? <Turns turns={d.turns} answer={d.state === "requested" ? "…" : d.reply ?? "(not an allowed reply)"} /> : <p className="text-[13px] text-faint">Prompt: {d.promptLen} tokens, sha256 {d.promptHash.slice(0, 16)}… (open the decision account on Solana Explorer for its log).</p>}
               </div>
             </details>

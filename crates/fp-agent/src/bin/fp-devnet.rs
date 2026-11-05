@@ -143,8 +143,56 @@ impl S {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
+    if args.get(1).map(String::as_str) == Some("open-proving") || args.get(1).map(String::as_str) == Some("close-proving") {
+        // Let any bonded prover answer vault and agent jobs (or go back to only ours).
+        let open = args[1] == "open-proving";
+        let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
+        let admin = read_keypair_file(flag("--keypair").expect("--keypair")).expect("keypair");
+        let mut c = RpcChain::new(&rpc);
+        let a = admin.pubkey();
+        let ours = read_keypair_file("keys/devnet-prover.json").expect("keys/devnet-prover.json").pubkey();
+        let prover = if open { Pubkey::default() } else { ours };
+        let pr = state::protocol(&c).expect("protocol");
+        let p = proven_vault::state::ProtocolParams {
+            treasury: pr.treasury,
+            prover,
+            job_fee_lamports: pr.job_fee_lamports,
+            mgmt_bps: pr.mgmt_bps,
+            perf_cut_bps: pr.perf_cut_bps,
+            max_creator_mgmt_bps: pr.max_creator_mgmt_bps,
+            max_creator_perf_bps: pr.max_creator_perf_bps,
+            max_slippage_bps: pr.max_slippage_bps,
+            min_epoch_secs: pr.min_epoch_secs,
+        };
+        let mut ixs = vec![Instruction {
+            program_id: proven_vault::ID,
+            accounts: proven_vault::accounts::AdminProtocol { admin: a, protocol: state::protocol_pda() }.to_account_metas(None),
+            data: proven_vault::instruction::UpdateProtocol { p, new_admin: a }.data(),
+        }];
+        if let Ok(ac) = state::agent_config(&c) {
+            ixs.push(Instruction {
+                program_id: agent_vault::ID,
+                accounts: agent_vault::accounts::AdminConfig { admin: a, config: pda(&[b"agent_config"], &agent_vault::ID) }.to_account_metas(None),
+                data: agent_vault::instruction::UpdateConfig {
+                    p: agent_vault::ConfigParams {
+                        treasury: ac.treasury,
+                        prover,
+                        job_fee_lamports: ac.job_fee_lamports,
+                        decision_fee_lamports: ac.decision_fee_lamports,
+                        attest_secs: ac.attest_secs,
+                        execute_secs: ac.execute_secs,
+                    },
+                    new_admin: a,
+                }
+                .data(),
+            });
+        }
+        c.send(ixs, &[&admin]).unwrap_or_else(|e| panic!("FAILED: {e}"));
+        println!("{}: vault jobs and agent jobs now assigned to {}", args[1], if open { "any bonded prover".to_string() } else { ours.to_string() });
+        return;
+    }
     if args.get(1).map(String::as_str) != Some("setup") {
-        eprintln!("usage: fp-devnet setup --rpc URL --keypair FILE [--state devnet/devnet.json]");
+        eprintln!("usage: fp-devnet (setup | open-proving | close-proving) --rpc URL --keypair FILE [--state devnet/devnet.json]");
         std::process::exit(2);
     }
     let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());

@@ -15,6 +15,7 @@ pub fn snapshot(payer: &Pubkey, vault_key: &Pubkey, v: &Vault, price: &Pubkey, i
         program_id: VLT,
         accounts: proven_vault::accounts::Snapshot {
             payer: *payer,
+            protocol: protocol_pda(),
             vault: *vault_key,
             template: v.template,
             digits: v.digits,
