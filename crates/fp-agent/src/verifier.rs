@@ -42,6 +42,20 @@ pub struct CpVerify {
     pub ivk_dir: PathBuf,
     pub work_dir: PathBuf,
     pub timeout: Duration,
+    /// Run `bin` inside this WSL distribution (Windows PCs), through devnet/cp_verify_wsl.sh,
+    /// which copies the inputs to the Linux disk first. `bin` is then a Linux path.
+    pub wsl: Option<String>,
+}
+
+/// D:\a\b -> /mnt/d/a/b
+fn wsl_path(p: &std::path::Path) -> String {
+    let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = full.to_string_lossy().replace('\\', "/");
+    let s = s.trim_start_matches("//?/");
+    match s.split_once(":/") {
+        Some((drive, rest)) if drive.len() == 1 => format!("/mnt/{}/{}", drive.to_lowercase(), rest),
+        _ => s.to_string(),
+    }
 }
 
 impl CpVerify {
@@ -87,12 +101,23 @@ impl Verifier for CpVerify {
         if std::fs::write(&rq, request).is_err() || std::fs::write(&y, [0u8; 4]).is_err() || std::fs::write(&pf, proof_bytes).is_err() {
             return Verdict::Unknown;
         }
-        let Ok(mut child) = Command::new(&self.bin)
-            .arg(&self.config_dir)
-            .arg(&self.ivk_dir)
-            .arg(&rq)
-            .arg(&y)
-            .arg(&pf)
+        let mut cmd = match &self.wsl {
+            None => {
+                let mut c = Command::new(&self.bin);
+                c.arg(&self.config_dir).arg(&self.ivk_dir).arg(&rq).arg(&y).arg(&pf);
+                c
+            }
+            Some(distro) => {
+                let wrapper = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devnet/cp_verify_wsl.sh");
+                let mut c = Command::new("wsl");
+                c.args(["-d", distro.as_str(), "--", "bash"]).arg(wsl_path(&wrapper)).arg(self.bin.to_string_lossy().to_string());
+                for p in [&self.config_dir, &self.ivk_dir, &rq, &y, &pf] {
+                    c.arg(wsl_path(p));
+                }
+                c
+            }
+        };
+        let Ok(mut child) = cmd
             .arg("-id")
             .arg(proof::hex(&m.commitment_id))
             .stdout(Stdio::piped())

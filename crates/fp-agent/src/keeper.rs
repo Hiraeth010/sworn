@@ -138,7 +138,10 @@ impl Keeper {
                 self.reclaim_from = idx + 1; // epoch skipped, or job already closed
                 continue;
             }
-            let e = state::epoch(c, &epoch_key)?;
+            let Ok(e) = state::epoch(c, &epoch_key) else {
+                self.reclaim_from = idx + 1; // an epoch in an older account layout: leave it
+                continue;
+            };
             if e.state != epoch_state::EXECUTED && e.state != epoch_state::VOIDED {
                 return Ok(None);
             }

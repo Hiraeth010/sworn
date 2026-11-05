@@ -124,7 +124,7 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
           <table className="w-full min-w-[680px] text-left text-[14px]">
             <thead className="text-[13px] text-faint">
               <tr className="border-b border-line-strong">
-                {["Epoch", "When", `${v.symbol} price`, "Value", "Was", "Proven answer", "Trade", ""].map((h, i) => (
+                {["Epoch", "When", `${v.symbol} price`, "Value", "Was", "Proven answer", "Trade", "Proof", ""].map((h, i) => (
                   <th key={i} className="py-2.5 pr-4 font-normal">
                     {h}
                   </th>
@@ -155,6 +155,15 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
                     <td className="py-3 pr-4 text-muted">{e.basePct}%</td>
                     <td className="py-3 pr-4">{e.targetPct === HOLD ? (e.state === "proving" ? "…" : "hold") : `${e.targetPct}%`}</td>
                     <td className="py-3 pr-4 text-muted">{trade}</td>
+                    <td className="py-3 pr-4" title={e.proofSha ? `sha256 ${e.proofSha}` : undefined}>
+                      {e.proofKind === "real" ? (
+                        <span className="text-ok">FlashProve {e.proofSha.slice(0, 6)}</span>
+                      ) : e.proofKind === "mock" ? (
+                        <span className="text-faint">simulated</span>
+                      ) : (
+                        <span className="text-faint">—</span>
+                      )}
+                    </td>
                     <td className={`py-3 font-sans ${e.state === "executed" ? "text-ok" : "text-faint"}`}>{stateText[e.state]}</td>
                   </tr>
                 );
@@ -164,8 +173,9 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
         </div>
       )}
       <p className="mt-5 max-w-2xl text-sm leading-relaxed text-faint">
-        Devnet: proofs come from a mock prover until a GPU prover is attached, and the mock picks one of this vault&apos;s
-        allowed answers instead of running the model.
+        Devnet: epochs marked &ldquo;simulated&rdquo; were answered by a mock prover that picks one of this vault&apos;s allowed
+        answers instead of running the model. Epochs marked &ldquo;FlashProve&rdquo; were answered by Llama 4 Maverick on our GPU
+        prover, with a real proof that our verifier checked.
         {skipped > 0 && ` ${skipped} epoch${skipped === 1 ? " was" : "s were"} skipped (no keeper ran in time).`} Refreshes every 30 seconds.
       </p>
     </>

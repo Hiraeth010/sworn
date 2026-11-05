@@ -169,6 +169,10 @@ pub struct Epoch {
     /// Fee shares minted at this snapshot.
     pub fee_shares: u64,
     pub bump: u8,
+    /// The proof the epoch was settled on (copied from the job at settle, so it outlives the job):
+    /// sha256 of the proof file and where it is stored. Zero if the epoch never got a final job.
+    pub proof_sha256: [u8; 32],
+    pub proof_uri: [u8; 64],
 }
 
 #[zero_copy]

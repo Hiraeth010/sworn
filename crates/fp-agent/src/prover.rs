@@ -134,3 +134,56 @@ impl ProverAgent {
         Ok(Some(Action::Attest(idx)))
     }
 }
+
+/// The real path in production shape: the Sworn prover service on the GPU box (step0/box/sworn_prover.py),
+/// reached over an SSH tunnel. It keeps the integer model loaded and a `cp_prove -spool` service running,
+/// so a decision takes seconds to answer and well under the attest window to prove.
+#[cfg(feature = "rpc")]
+pub struct RemoteProver {
+    /// e.g. http://127.0.0.1:8787
+    pub url: String,
+    /// Give up on a job after this long (the attest window is 10 minutes on devnet).
+    pub timeout: std::time::Duration,
+}
+
+#[cfg(feature = "rpc")]
+impl Prover for RemoteProver {
+    fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize, _allowed: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u8>)> {
+        use std::io::Read;
+        let ends: Vec<u32> = end_tokens.iter().copied().filter(|&t| t != 0).collect();
+        let body = serde_json::json!({ "prompt_ids": prompt, "end_tokens": ends, "max_reply": max_reply });
+        let job: serde_json::Value = ureq::post(&format!("{}/job", self.url))
+            .timeout(std::time::Duration::from_secs(120))
+            .send_json(body)
+            .map_err(|e| format!("prover service: {e}"))?
+            .into_json()
+            .map_err(|e| format!("prover service reply: {e}"))?;
+        let id = job["id"].as_str().ok_or("prover service: no job id")?.to_string();
+        let reply: Vec<u32> = serde_json::from_value(job["reply"].clone()).map_err(|e| format!("reply: {e}"))?;
+        let start = std::time::Instant::now();
+        loop {
+            let st: serde_json::Value = ureq::get(&format!("{}/job/{id}", self.url))
+                .timeout(std::time::Duration::from_secs(30))
+                .call()
+                .map_err(|e| format!("prover service: {e}"))?
+                .into_json()
+                .map_err(|e| format!("prover service reply: {e}"))?;
+            match st["state"].as_str() {
+                Some("done") => break,
+                Some("failed") => return Err(format!("cp_prove made no proof for job {id}")),
+                _ if start.elapsed() > self.timeout => return Err(format!("job {id}: no proof after {:?}", self.timeout)),
+                _ => std::thread::sleep(std::time::Duration::from_secs(5)),
+            }
+        }
+        let mut proof = vec![];
+        ureq::get(&format!("{}/job/{id}/proof", self.url))
+            .timeout(std::time::Duration::from_secs(300))
+            .call()
+            .map_err(|e| format!("fetch proof: {e}"))?
+            .into_reader()
+            .take(64 << 20)
+            .read_to_end(&mut proof)
+            .map_err(|e| format!("fetch proof: {e}"))?;
+        Ok((reply, proof))
+    }
+}

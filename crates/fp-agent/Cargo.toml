@@ -8,7 +8,7 @@ description = "Off-chain agent for proof-registry + proven-vault: keeper, prover
 [features]
 default = []
 # The RPC binary. The library (and its LiteSVM tests) don't need solana-client.
-rpc = ["dep:solana-client", "dep:serde_json", "dep:spl-associated-token-account"]
+rpc = ["dep:solana-client", "dep:serde_json", "dep:spl-associated-token-account", "dep:ureq"]
 
 [[bin]]
 name = "fp-agent"
@@ -30,4 +30,5 @@ sha2 = "0.10"
 solana-client = { version = "2", optional = true }
 serde_json = { version = "1", optional = true }
 spl-associated-token-account = { version = "6", optional = true }
+ureq = { version = "2", optional = true, default-features = false, features = ["json"] }
 devnet-swap = { path = "../../programs/devnet-swap", features = ["no-entrypoint"] }

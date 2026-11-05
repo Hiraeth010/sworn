@@ -1927,6 +1927,28 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "proof_sha256",
+            "docs": [
+              "The proof the epoch was settled on (copied from the job at settle, so it outlives the job):",
+              "sha256 of the proof file and where it is stored. Zero if the epoch never got a final job."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "proof_uri",
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
           }
         ]
       }

@@ -756,6 +756,7 @@ fn full_epoch() {
     h.ok(vec![h.ix_settle(1)], &[&k]);
     let e = h.epoch(1);
     assert_eq!((e.state, e.target_pct), (epoch_state::SETTLED, 100));
+    assert_eq!((e.proof_sha256, e.proof_uri), ([9; 32], [b'a'; 64]), "the epoch keeps the proof it was settled on");
     assert_eq!(h.vault_state().last_target, 100);
 
     // Trade plan at a fresh $187.42: 0% → 20% (max move), buy $200 of SOL.

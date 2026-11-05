@@ -1,14 +1,17 @@
 //! fp-agent: run one role against an RPC node, for one vault or for every vault.
 //!
 //!   fp-agent keeper   --rpc URL --keypair FILE (--vault PUBKEY [--price PUBKEY] | --all) [--devnet-swap] [--reclaim-only]
-//!   fp-agent prover   --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock-answer 100050 | --mock-pick | --prover-cmd PROG [ARG..] --)
-//!   fp-agent verifier --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR) [--challenge]
+//!   fp-agent prover   --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock-answer 100050 | --mock-pick | --remote URL | --prover-cmd PROG [ARG..] --)
+//!   fp-agent verifier --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR [--wsl DISTRO]) [--challenge]
 //!
 //! Common: --interval SECS (default 10), --once.
 //! --all: every vault of the proven-vault program, re-listed each minute.
 //! --price: the vault's Pyth account (default: the sponsored feed account for its feed id).
 //! --mock-answer takes the answer's token ids, comma-separated (end token is appended).
 //! --mock-pick: answer with one of the vault's own allowed answers (devnet, no GPU).
+//! --remote: the Sworn prover service on the GPU box (step0/box/serve.sh), e.g. http://127.0.0.1:8787 over `box.sh tunnel`.
+//! --uri-scheme local: label proofs as mock on-chain even with --remote (stand-in services).
+//! --wsl: run cp_verify (then a Linux path) in that WSL distribution.
 //! --devnet-swap: execute trades through devnet-swap's pool for each vault's token (devnet build).
 //! --reclaim-only: close every finished epoch's job (rent back to the snapshot payer), then exit.
 
@@ -95,12 +98,19 @@ fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_age
                 Box::new(prover::MockProver::fixed(ids.split(',').map(|x| x.trim().parse().unwrap()).collect()))
             } else if a.has("--mock-pick") {
                 Box::new(prover::MockProver::pick())
+            } else if let Some(url) = a.flags.get("--remote") {
+                Box::new(prover::RemoteProver { url: url.trim_end_matches('/').to_string(), timeout: Duration::from_secs(540) })
             } else if !a.prover_cmd.is_empty() {
                 Box::new(prover::CommandProver { program: a.prover_cmd[0].clone(), args: a.prover_cmd[1..].to_vec(), work_dir: PathBuf::from(a.get("--store")).join("work") })
             } else {
                 usage()
             };
-            let mut p = prover::ProverAgent { authority: key, vault, prover: p, store: store() };
+            // Real proofs are written on-chain as "sworn:<sha256>", mock ones as "local:<sha256>".
+            // --uri-scheme local: keep the mock label (e.g. a stand-in service that makes no real proofs).
+            let real = (a.flags.contains_key("--remote") || !a.prover_cmd.is_empty()) && a.flags.get("--uri-scheme").map(String::as_str) != Some("local");
+            let scheme = if real { "sworn" } else { "local" };
+            let store = Box::new(LocalStore::with_scheme(PathBuf::from(a.get("--store")), scheme));
+            let mut p = prover::ProverAgent { authority: key, vault, prover: p, store };
             Box::new(move |c| Ok(p.tick(c)?.into_iter().collect()))
         }
         "verifier" => {
@@ -113,6 +123,7 @@ fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_age
                     ivk_dir: a.get("--ivk").into(),
                     work_dir: PathBuf::from(a.get("--store")).join("verify"),
                     timeout: Duration::from_secs(600),
+                    wsl: a.flags.get("--wsl").cloned(),
                 })
             };
             let mut v = verifier::VerifierAgent::new(key, vault, v, store(), a.has("--challenge"));

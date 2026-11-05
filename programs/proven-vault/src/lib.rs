@@ -458,6 +458,8 @@ pub mod proven_vault {
 
         let action = match j.status {
             proof_registry::status::FINAL => {
+                e.proof_sha256 = j.proof_sha256;
+                e.proof_uri = j.proof_uri;
                 let t = ctx.accounts.template.load()?;
                 answer::parse_reply(j.reply(), &ctx.accounts.model.end_tokens, &t.answer_specs())
             }

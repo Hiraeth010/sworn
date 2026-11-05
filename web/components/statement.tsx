@@ -64,7 +64,16 @@ export function PromptSheet({ view, vault }: { view: PromptView; vault: VaultSum
           <span className="font-mono text-xs text-fg">
             {MODEL_COMMITMENT.slice(0, 10)}…{MODEL_COMMITMENT.slice(-6)}
           </span>
-          . {proven ? (view.answer === null ? "No valid answer, so the vault held. " : "Proof accepted after a 3-minute challenge window (simulated on devnet). ") : "Waiting for the proof. "}
+          . {!proven
+            ? "Waiting for the proof. "
+            : e.proofKind === "real"
+              ? `FlashProve proof ${e.proofSha.slice(0, 12)}…, checked by our verifier and accepted after the challenge window. `
+              : e.proofKind === "mock"
+                ? "Proof simulated on devnet (mock prover, not the model). "
+                : view.answer === null
+                  ? "No final proof, so the vault held. "
+                  : ""}
+          {proven && view.answer === null && e.proofKind !== "none" ? "The reply wasn't an allowed answer, so the vault held. " : ""}
           {trade ? `Trade: ${trade}. ` : e.state === "executed" ? "Already at target, no trade. " : ""}
           <a href={explorer(e.address)} target="_blank" rel="noreferrer" className="link text-fg">
             Epoch account
