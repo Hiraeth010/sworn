@@ -9,6 +9,7 @@
   "files": ["dist", "README.md"],
   "scripts": {
     "build": "tsc -p .",
+    "prepublishOnly": "tsc -p .",
     "example": "tsx examples/momentum-bot.ts"
   },
   "engines": { "node": ">=18" },
