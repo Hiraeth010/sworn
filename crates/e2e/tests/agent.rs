@@ -1,0 +1,485 @@
+//! Agent vaults end to end: proof-registry + agent-vault + mock Jupiter in LiteSVM.
+//!
+//! Build first (repo root, CARGO_TARGET_DIR unset): `anchor build` and
+//! `cargo build-sbf --manifest-path tests/mock-jupiter/Cargo.toml`. Run:
+//!   cargo test -p fp-e2e --test agent -- --nocapture --test-threads 1
+
+use std::path::PathBuf;
+
+use agent_vault::{decision_state, kind, AnswerArg, ConfigParams, Decision, NO_ANSWER};
+use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
+use litesvm::LiteSVM;
+use solana_sdk::{
+    account::Account,
+    clock::Clock,
+    compute_budget::ComputeBudgetInstruction,
+    instruction::{AccountMeta, Instruction, InstructionError},
+    program_pack::Pack,
+    pubkey::Pubkey,
+    signature::{Keypair, Signer},
+    system_instruction, system_program,
+    transaction::{Transaction, TransactionError},
+};
+use spl_associated_token_account::{get_associated_token_address, instruction::create_associated_token_account};
+
+const REG: Pubkey = proof_registry::ID;
+const AGT: Pubkey = agent_vault::ID;
+const EOT: u32 = 200_008;
+const T0: i64 = 1_800_000_000;
+const SOL: u64 = 1_000_000_000;
+const USDC: u64 = 1_000_000;
+const FEE: u64 = 10_000_000; // prover fee per decision
+const DECISION_FEE: u64 = 2_000_000; // protocol fee per decision
+const COMMITMENT: &str = "c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46";
+const BUY: u32 = 501;
+const SELL: u32 = 502;
+const HOLD: u32 = 503;
+
+fn so(name: &str) -> Vec<u8> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/deploy/{name}.so"));
+    std::fs::read(&p).unwrap_or_else(|_| panic!("missing {}", p.display()))
+}
+fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(seeds, program).0
+}
+fn err(e: agent_vault::AgentError) -> u32 {
+    e as u32 + 6000
+}
+
+struct H {
+    svm: LiteSVM,
+    admin: Keypair,
+    op: Keypair,
+    prover: Keypair,
+    keeper: Keypair,
+    treasury: Pubkey,
+    pool_auth: Keypair,
+    model: Pubkey,
+    usdc: Pubkey,
+    bonk: Pubkey,
+    jup: Pubkey,
+    agent: Pubkey,
+    usdc_hold: Pubkey,
+    bonk_hold: Pubkey,
+    jup_hold: Pubkey,
+    pool_usdc: Pubkey,
+    pool_bonk: Pubkey,
+}
+
+impl H {
+    fn send(&mut self, ixs: Vec<Instruction>, signers: &[&Keypair]) -> Result<u64, (u32, Vec<String>)> {
+        let mut all = vec![ComputeBudgetInstruction::set_compute_unit_limit(1_400_000)];
+        all.extend(ixs);
+        let tx = Transaction::new_signed_with_payer(&all, Some(&signers[0].pubkey()), signers, self.svm.latest_blockhash());
+        let r = self.svm.send_transaction(tx);
+        self.svm.expire_blockhash();
+        match r {
+            Ok(m) => Ok(m.compute_units_consumed),
+            Err(e) => Err((
+                match e.err {
+                    TransactionError::InstructionError(_, InstructionError::Custom(c)) => c,
+                    _ => u32::MAX,
+                },
+                e.meta.logs,
+            )),
+        }
+    }
+    fn ok(&mut self, ixs: Vec<Instruction>, signers: &[&Keypair]) -> u64 {
+        self.send(ixs, signers).unwrap_or_else(|(c, logs)| panic!("tx failed (code {c}):\n{logs:#?}"))
+    }
+    fn fails(&mut self, ixs: Vec<Instruction>, signers: &[&Keypair], code: u32) {
+        match self.send(ixs, signers) {
+            Ok(_) => panic!("expected error {code}"),
+            Err((c, logs)) => assert_eq!(c, code, "wrong error; logs:\n{logs:#?}"),
+        }
+    }
+    fn now(&self) -> i64 {
+        self.svm.get_sysvar::<Clock>().unix_timestamp
+    }
+    fn set_time(&mut self, t: i64) {
+        let mut c: Clock = self.svm.get_sysvar();
+        c.unix_timestamp = t;
+        c.slot += 10;
+        self.svm.set_sysvar(&c);
+    }
+    fn bal(&self, a: &Pubkey) -> u64 {
+        spl_token::state::Account::unpack(&self.svm.get_account(a).unwrap().data).unwrap().amount
+    }
+    fn config(&self) -> Pubkey {
+        pda(&[b"agent_config"], &AGT)
+    }
+    fn decision_pda(&self, i: u64) -> Pubkey {
+        pda(&[b"decision", self.agent.as_ref(), &i.to_le_bytes()], &AGT)
+    }
+    fn job_pda(&self, i: u64) -> Pubkey {
+        pda(&[b"job", self.agent.as_ref(), &i.to_le_bytes()], &REG)
+    }
+    fn decision(&self, i: u64) -> Decision {
+        Decision::try_deserialize(&mut &self.svm.get_account(&self.decision_pda(i)).unwrap().data[..]).unwrap()
+    }
+    fn job(&self, i: u64) -> proof_registry::Job {
+        let d = self.svm.get_account(&self.job_pda(i)).unwrap().data;
+        bytemuck::pod_read_unaligned(&d[8..8 + std::mem::size_of::<proof_registry::Job>()])
+    }
+
+    fn ix_write_prompt(&self, offset: u16, tokens: Vec<u32>, len: u16) -> Instruction {
+        Instruction {
+            program_id: AGT,
+            accounts: agent_vault::accounts::WritePrompt { operator: self.op.pubkey(), agent: self.agent, prompt: pda(&[b"prompt", self.agent.as_ref()], &AGT) }.to_account_metas(None),
+            data: agent_vault::instruction::WritePrompt { offset, tokens, len }.data(),
+        }
+    }
+    fn ix_request(&self, i: u64) -> Instruction {
+        Instruction {
+            program_id: AGT,
+            accounts: agent_vault::accounts::RequestDecision {
+                operator: self.op.pubkey(),
+                config: self.config(),
+                agent: self.agent,
+                prompt: pda(&[b"prompt", self.agent.as_ref()], &AGT),
+                decision: self.decision_pda(i),
+                model: self.model,
+                job: self.job_pda(i),
+                treasury: self.treasury,
+                registry_program: REG,
+                system_program: system_program::ID,
+            }
+            .to_account_metas(None),
+            data: agent_vault::instruction::RequestDecision {}.data(),
+        }
+    }
+    fn ix_execute(&self, i: u64, source: Pubkey, dest: Pubkey, amount_in: u64, amount_out: u64, min_out: u64, extra: Option<Pubkey>) -> Instruction {
+        let mut accounts = agent_vault::accounts::ExecuteDecision {
+            operator: self.op.pubkey(),
+            config: self.config(),
+            agent: self.agent,
+            decision: self.decision_pda(i),
+            job: self.job_pda(i),
+            model: self.model,
+            source,
+            dest,
+            swap_program: agent_vault::JUPITER_V6,
+            token_program: spl_token::ID,
+        }
+        .to_account_metas(None);
+        let (pin, pout) = if source == self.usdc_hold { (self.pool_usdc, self.pool_bonk) } else { (self.pool_bonk, self.pool_usdc) };
+        accounts.extend([
+            AccountMeta::new_readonly(self.agent, false),
+            AccountMeta::new(source, false),
+            AccountMeta::new(dest, false),
+            AccountMeta::new(pin, false),
+            AccountMeta::new(pout, false),
+            AccountMeta::new_readonly(self.pool_auth.pubkey(), true),
+            AccountMeta::new_readonly(spl_token::ID, false),
+        ]);
+        if let Some(x) = extra {
+            accounts.push(AccountMeta::new(x, false));
+        }
+        let route_data = mock_jupiter::instruction::Swap { amount_in, amount_out, mode: 0 }.data();
+        Instruction { program_id: AGT, accounts, data: agent_vault::instruction::ExecuteDecision { min_out, route_data }.data() }
+    }
+    fn ix_close_decision(&self, i: u64) -> Instruction {
+        Instruction {
+            program_id: AGT,
+            accounts: agent_vault::accounts::CloseDecision { config: self.config(), agent: self.agent, decision: self.decision_pda(i), job: self.job_pda(i), model: self.model }.to_account_metas(None),
+            data: agent_vault::instruction::CloseDecision {}.data(),
+        }
+    }
+
+    /// Stage a prompt, request decision `i`, have the prover attest `reply` + EOT, pass the window, finalize.
+    fn decide(&mut self, i: u64, reply: u32) {
+        let op = self.op.insecure_clone();
+        let prompt: Vec<u32> = (0..300).map(|k| 10_000 + k + i as u32).collect();
+        self.ok(vec![self.ix_write_prompt(0, prompt[..200].to_vec(), 300)], &[&op]);
+        self.ok(vec![self.ix_write_prompt(200, prompt[200..].to_vec(), 300)], &[&op]);
+        self.ok(vec![self.ix_request(i)], &[&op]);
+        let p = self.prover.insecure_clone();
+        let attest = fp_agent::ix::attest(&p.pubkey(), &self.job_pda(i), &self.model, vec![reply, EOT], [7; 32], [b's'; 64]);
+        self.ok(vec![attest], &[&p]);
+        let t = self.now();
+        self.set_time(t + 1_801);
+        let k = self.keeper.insecure_clone();
+        self.ok(vec![fp_agent::ix::finalize(&self.job_pda(i), &p.pubkey())], &[&k]);
+    }
+}
+
+fn create_mint(h: &mut H, decimals: u8) -> Pubkey {
+    let m = Keypair::new();
+    let rent = h.svm.minimum_balance_for_rent_exemption(spl_token::state::Mint::LEN);
+    let a = h.admin.insecure_clone();
+    h.ok(
+        vec![
+            system_instruction::create_account(&a.pubkey(), &m.pubkey(), rent, spl_token::state::Mint::LEN as u64, &spl_token::ID),
+            spl_token::instruction::initialize_mint(&spl_token::ID, &m.pubkey(), &a.pubkey(), None, decimals).unwrap(),
+        ],
+        &[&a, &m],
+    );
+    m.pubkey()
+}
+fn ata(h: &mut H, owner: &Pubkey, mint: &Pubkey) -> Pubkey {
+    let a = h.admin.insecure_clone();
+    h.ok(vec![create_associated_token_account(&a.pubkey(), owner, mint, &spl_token::ID)], &[&a]);
+    get_associated_token_address(owner, mint)
+}
+fn mint_to(h: &mut H, mint: &Pubkey, to: &Pubkey, amount: u64) {
+    let a = h.admin.insecure_clone();
+    h.ok(vec![spl_token::instruction::mint_to(&spl_token::ID, mint, to, &a.pubkey(), &[], amount).unwrap()], &[&a]);
+}
+
+fn setup() -> H {
+    let mut svm = LiteSVM::new();
+    svm.add_program(REG, &so("proof_registry"));
+    svm.add_program(AGT, &so("agent_vault"));
+    svm.add_program(agent_vault::JUPITER_V6, &so("mock_jupiter"));
+    let mut h = H {
+        svm,
+        admin: Keypair::new(),
+        op: Keypair::new(),
+        prover: Keypair::new(),
+        keeper: Keypair::new(),
+        treasury: Pubkey::new_unique(),
+        pool_auth: Keypair::new(),
+        model: Pubkey::default(),
+        usdc: Pubkey::default(),
+        bonk: Pubkey::default(),
+        jup: Pubkey::default(),
+        agent: Pubkey::default(),
+        usdc_hold: Pubkey::default(),
+        bonk_hold: Pubkey::default(),
+        jup_hold: Pubkey::default(),
+        pool_usdc: Pubkey::default(),
+        pool_bonk: Pubkey::default(),
+    };
+    for k in [&h.admin, &h.op, &h.prover, &h.keeper, &h.pool_auth] {
+        h.svm.airdrop(&k.pubkey(), 100 * SOL).unwrap();
+    }
+    h.svm.set_account(h.treasury, Account { lamports: SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }).unwrap();
+    h.set_time(T0);
+    let a = h.admin.insecure_clone();
+    let config = pda(&[b"config"], &REG);
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::InitConfig { admin: a.pubkey(), config, system_program: system_program::ID }.to_account_metas(None),
+            data: proof_registry::instruction::InitConfig {
+                p: proof_registry::ConfigParams { challenge_secs: 1_800, unbond_secs: 86_400, min_bond: SOL, challenge_bond: SOL / 2, slash_bps: 5_000, dispute_secs: 7_200 },
+            }
+            .data(),
+        }],
+        &[&a],
+    );
+    let mut cid = [0u8; 32];
+    for i in 0..32 {
+        cid[i] = u8::from_str_radix(&COMMITMENT[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    h.model = pda(&[b"model", &cid], &REG);
+    let mut version = [0u8; 16];
+    version[..6].copy_from_slice(b"0.16.0");
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::RegisterModel { admin: a.pubkey(), config, model: h.model, system_program: system_program::ID }.to_account_metas(None),
+            data: proof_registry::instruction::RegisterModel {
+                a: proof_registry::ModelArgs {
+                    commitment_id: cid,
+                    config_hash: [1; 32],
+                    ivk_key_hash: [2; 32],
+                    weights_manifest_hash: [3; 32],
+                    flashprove_version: version,
+                    window: 1024,
+                    policy: proof_registry::POLICY_EXACT,
+                    end_tokens: [EOT, 0, 0, 0],
+                    files_uri: [b'f'; 64],
+                },
+            }
+            .data(),
+        }],
+        &[&a],
+    );
+    let p = h.prover.insecure_clone();
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::RegisterProver { authority: p.pubkey(), config, prover: pda(&[b"prover", p.pubkey().as_ref()], &REG), system_program: system_program::ID }
+                .to_account_metas(None),
+            data: proof_registry::instruction::RegisterProver { bond: 10 * SOL }.data(),
+        }],
+        &[&p],
+    );
+
+    h.usdc = create_mint(&mut h, 6);
+    h.bonk = create_mint(&mut h, 5);
+    h.jup = create_mint(&mut h, 6);
+    let cfg = h.config();
+    h.ok(
+        vec![Instruction {
+            program_id: AGT,
+            accounts: agent_vault::accounts::InitConfig { admin: a.pubkey(), config: cfg, model: h.model, usdc_mint: h.usdc, system_program: system_program::ID }.to_account_metas(None),
+            data: agent_vault::instruction::InitConfig {
+                p: ConfigParams { treasury: h.treasury, prover: p.pubkey(), job_fee_lamports: FEE, decision_fee_lamports: DECISION_FEE, attest_secs: 1_800, execute_secs: 600 },
+            }
+            .data(),
+        }],
+        &[&a],
+    );
+
+    // The operator creates the agent: BUY = 25% of USDC into BONK, SELL = all BONK, HOLD; slot 1 = JUP.
+    let op = h.op.insecure_clone();
+    let id = 1u64;
+    h.agent = pda(&[b"agent", op.pubkey().as_ref(), &id.to_le_bytes()], &AGT);
+    h.usdc_hold = pda(&[b"hold", h.agent.as_ref(), h.usdc.as_ref()], &AGT);
+    let mut name = [0u8; 32];
+    name[..9].copy_from_slice(b"BONK bot!");
+    let create = |h: &H, answers: Vec<AnswerArg>| Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::CreateAgent {
+            operator: h.op.pubkey(),
+            config: h.config(),
+            agent: h.agent,
+            usdc_mint: h.usdc,
+            usdc_hold: h.usdc_hold,
+            prompt: pda(&[b"prompt", h.agent.as_ref()], &AGT),
+            token_program: spl_token::ID,
+            system_program: system_program::ID,
+            rent: solana_sdk::sysvar::rent::ID,
+        }
+        .to_account_metas(None),
+        data: agent_vault::instruction::CreateAgent { id, name, max_reply: 4, answers }.data(),
+    };
+    let bad = vec![AnswerArg { tokens: vec![BUY], kind: kind::BUY, slot: 0, pct: 0 }]; // a buy of 0%
+    let ix = create(&h, bad);
+    h.fails(vec![ix], &[&op], err(agent_vault::AgentError::BadAnswers));
+    let answers = vec![
+        AnswerArg { tokens: vec![BUY], kind: kind::BUY, slot: 0, pct: 25 },
+        AnswerArg { tokens: vec![SELL], kind: kind::SELL, slot: 0, pct: 100 },
+        AnswerArg { tokens: vec![HOLD], kind: kind::HOLD, slot: 0, pct: 0 },
+    ];
+    let ix = create(&h, answers);
+    h.ok(vec![ix], &[&op]);
+    for (mint, slot) in [(h.bonk, 0), (h.jup, 1)] {
+        let hold = pda(&[b"hold", h.agent.as_ref(), mint.as_ref()], &AGT);
+        let ix = Instruction {
+            program_id: AGT,
+            accounts: agent_vault::accounts::AddMint { operator: op.pubkey(), agent: h.agent, mint, hold, token_program: spl_token::ID, system_program: system_program::ID, rent: solana_sdk::sysvar::rent::ID }
+                .to_account_metas(None),
+            data: agent_vault::instruction::AddMint {}.data(),
+        };
+        h.ok(vec![ix], &[&op]);
+        if slot == 0 { h.bonk_hold = hold } else { h.jup_hold = hold }
+    }
+
+    // The operator funds the agent with its own USDC (a plain transfer: no deposit instruction).
+    let (u, uh) = (h.usdc, h.usdc_hold);
+    mint_to(&mut h, &u, &uh, 1_000 * USDC);
+    let pa = h.pool_auth.pubkey();
+    h.pool_usdc = ata(&mut h, &pa, &u);
+    let b = h.bonk;
+    h.pool_bonk = ata(&mut h, &pa, &b);
+    let pb = h.pool_bonk;
+    mint_to(&mut h, &b, &pb, u64::MAX / 4);
+    h
+}
+
+/// A proven BUY executes exactly 25% of the USDC into BONK; bad routes are refused first.
+#[test]
+fn proven_buy_executes() {
+    let mut h = setup();
+    let op = h.op.insecure_clone();
+    let treasury0 = h.svm.get_balance(&h.treasury).unwrap();
+    h.decide_step_by_step();
+    assert_eq!(h.svm.get_balance(&h.treasury).unwrap() - treasury0, DECISION_FEE, "protocol fee per decision");
+
+    let out = 12_345_678_900; // BONK base units the mock pool returns
+    let (uh, bh, jh) = (h.usdc_hold, h.bonk_hold, h.jup_hold);
+    h.fails(vec![h.ix_execute(0, uh, bh, 250 * USDC + 1, out, out, None)], &[&op, &h.pool_auth.insecure_clone()], err(agent_vault::AgentError::TradeTooBig));
+    h.fails(vec![h.ix_execute(0, uh, bh, 250 * USDC, out, out, Some(jh))], &[&op, &h.pool_auth.insecure_clone()], err(agent_vault::AgentError::RouteTampered));
+    h.fails(vec![h.ix_execute(0, uh, bh, 250 * USDC, out, out + 1, None)], &[&op, &h.pool_auth.insecure_clone()], err(agent_vault::AgentError::Slippage));
+    h.fails(vec![h.ix_execute(0, bh, uh, 1, 1, 0, None)], &[&op, &h.pool_auth.insecure_clone()], err(agent_vault::AgentError::NotAHold));
+    let pa = h.pool_auth.insecure_clone();
+    let cu = h.ok(vec![h.ix_execute(0, uh, bh, 250 * USDC, out, out, None)], &[&op, &pa]);
+    assert_eq!(h.bal(&h.usdc_hold), 750 * USDC);
+    assert_eq!(h.bal(&h.bonk_hold), out);
+    let d = h.decision(0);
+    assert_eq!((d.state, d.answer, d.kind, d.slot, d.pct), (decision_state::EXECUTED, 0, kind::BUY, 0, 25));
+    assert_eq!((d.spent, d.received, d.proof_sha256, d.proof_uri), (250 * USDC, out, [7; 32], [b's'; 64]));
+    println!("execute_decision: {cu} compute units");
+
+    // Rent back once done; add_mint is locked after the first decision.
+    let rent_to = op.pubkey();
+    let close = Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::CloseJob { agent: h.agent, decision: h.decision_pda(0), job: h.job_pda(0), rent_to, registry_program: REG }.to_account_metas(None),
+        data: agent_vault::instruction::CloseJob {}.data(),
+    };
+    h.ok(vec![close], &[&op]);
+    assert!(h.svm.get_account(&h.job_pda(0)).map_or(true, |a| a.lamports == 0));
+}
+
+/// A reply that isn't an allowed one holds; a proven SELL the operator never executes is SKIPPED,
+/// in public; the operator can withdraw between decisions but not from a non-hold.
+#[test]
+fn hold_skip_and_withdraw() {
+    let mut h = setup();
+    let op = h.op.insecure_clone();
+    let pa = h.pool_auth.insecure_clone();
+    let (uh, bh) = (h.usdc_hold, h.bonk_hold);
+
+    h.decide(0, 999);
+    h.ok(vec![h.ix_execute(0, uh, bh, 1, 1, 0, None)], &[&op, &pa]);
+    let d = h.decision(0);
+    assert_eq!((d.state, d.answer), (decision_state::HELD, NO_ANSWER));
+    assert_eq!(h.bal(&uh), 1_000 * USDC, "nothing moved");
+
+    h.decide(1, SELL);
+    // Too early to close: the operator still has its execute window.
+    h.fails(vec![h.ix_close_decision(1)], &[&op], err(agent_vault::AgentError::NotClosable));
+    let t = h.now();
+    h.set_time(t + 601);
+    h.fails(vec![h.ix_execute(1, bh, uh, 1, 1, 0, None)], &[&op, &pa], err(agent_vault::AgentError::TooLate));
+    let k = h.keeper.insecure_clone();
+    h.ok(vec![h.ix_close_decision(1)], &[&k]);
+    let d = h.decision(1);
+    assert_eq!((d.state, d.answer, d.kind), (decision_state::SKIPPED, 1, kind::SELL), "the proven SELL stays on record");
+
+    // Withdraw: from a hold works; from someone else's account doesn't.
+    let to = get_associated_token_address(&op.pubkey(), &h.usdc);
+    let (u, opk) = (h.usdc, op.pubkey());
+    ata(&mut h, &opk, &u);
+    let wd = |h: &H, hold: Pubkey, amount: u64| Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::Withdraw { operator: h.op.pubkey(), agent: h.agent, hold, to, token_program: spl_token::ID }.to_account_metas(None),
+        data: agent_vault::instruction::Withdraw { amount }.data(),
+    };
+    let ix = wd(&h, h.pool_usdc, 1);
+    h.fails(vec![ix], &[&op], err(agent_vault::AgentError::NotAHold));
+    let ix = wd(&h, uh, 100 * USDC);
+    h.ok(vec![ix], &[&op]);
+    assert_eq!(h.bal(&to), 100 * USDC);
+}
+
+impl H {
+    /// decide(0, BUY), plus the checks that only hold before finalization.
+    fn decide_step_by_step(&mut self) {
+        let op = self.op.insecure_clone();
+        let prompt: Vec<u32> = (0..300).map(|k| 10_000 + k).collect();
+        self.ok(vec![self.ix_write_prompt(0, prompt[..200].to_vec(), 300)], &[&op]);
+        self.ok(vec![self.ix_write_prompt(200, prompt[200..].to_vec(), 300)], &[&op]);
+        self.ok(vec![self.ix_request(0)], &[&op]);
+        let job = self.job(0);
+        assert_eq!(job.requester, self.agent);
+        assert_eq!(&job.prompt[..job.prompt_len as usize], &prompt[..], "the job's prompt is the agent's prompt");
+        let bytes: Vec<u8> = prompt.iter().flat_map(|t| t.to_le_bytes()).collect();
+        assert_eq!(self.decision(0).prompt_hash, anchor_lang::solana_program::hash::hash(&bytes).to_bytes());
+        // One open decision at a time; the prompt buffer is frozen while it's open.
+        self.fails(vec![self.ix_write_prompt(0, vec![1], 1)], &[&op], err(agent_vault::AgentError::DecisionOpen));
+        let p = self.prover.insecure_clone();
+        self.ok(vec![fp_agent::ix::attest(&p.pubkey(), &self.job_pda(0), &self.model, vec![BUY, EOT], [7; 32], [b's'; 64])], &[&p]);
+        let pa = self.pool_auth.insecure_clone();
+        let (uh, bh) = (self.usdc_hold, self.bonk_hold);
+        self.fails(vec![self.ix_execute(0, uh, bh, 1, 1, 0, None)], &[&op, &pa], err(agent_vault::AgentError::NotFinal));
+        let t = self.now();
+        self.set_time(t + 1_801);
+        let k = self.keeper.insecure_clone();
+        self.ok(vec![fp_agent::ix::finalize(&self.job_pda(0), &p.pubkey())], &[&k]);
+    }
+}

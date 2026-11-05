@@ -1,0 +1,26 @@
+[package]
+name = "agent-vault"
+version = "0.1.0"
+edition = "2021"
+description = "Agent vaults: an AI agent's own funds, traded only on FlashProve-proven model replies to prompts it publishes"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "agent_vault"
+
+[features]
+default = []
+# Trade through devnet-swap instead of Jupiter. For devnet deployments only.
+devnet = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "proof-registry/idl-build"]
+
+[dependencies]
+anchor-lang = "0.31.1"
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+anchor-spl = "0.31.1"
+fp-core = { path = "../../crates/fp-core" }
+proof-registry = { path = "../proof-registry", features = ["cpi"] }

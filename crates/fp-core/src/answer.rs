@@ -24,6 +24,17 @@ pub struct AnswerSpec {
     pub target_pct: u8,
 }
 
+/// Which allowed answer a reply is: its body (the reply without its end token) must equal one
+/// answer's tokens exactly, and the reply must end with an end token. None for anything else.
+pub fn match_answer<'a, I>(reply: &[u32], end_tokens: &[u32], answers: I) -> Option<usize>
+where
+    I: IntoIterator<Item = &'a [u32]>,
+{
+    check_reply_end(reply, end_tokens).ok()?;
+    let body = &reply[..reply.len() - 1];
+    answers.into_iter().position(|a| !a.is_empty() && a == body)
+}
+
 pub fn parse_reply(reply: &[u32], end_tokens: &[u32], answers: &[AnswerSpec]) -> Action {
     if check_reply_end(reply, end_tokens).is_err() {
         return Action::Hold;
@@ -52,6 +63,16 @@ mod tests {
     fn parses_known_answers() {
         assert_eq!(parse_reply(&[40, EOT], &[EOT], &answers()), Action::TargetPct(40));
         assert_eq!(parse_reply(&[61, 62, EOT], &[EOT], &answers()), Action::TargetPct(100));
+    }
+
+    #[test]
+    fn matches_by_index() {
+        let a: [&[u32]; 3] = [&[5, 6], &[8], &[]];
+        assert_eq!(match_answer(&[8, EOT], &[EOT], a), Some(1));
+        assert_eq!(match_answer(&[5, 6, EOT], &[EOT], a), Some(0));
+        assert_eq!(match_answer(&[5, EOT], &[EOT], a), None);
+        assert_eq!(match_answer(&[EOT], &[EOT], a), None, "empty answers never match");
+        assert_eq!(match_answer(&[8], &[EOT], a), None);
     }
 
     #[test]

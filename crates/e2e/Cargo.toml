@@ -9,6 +9,7 @@ description = "End-to-end tests: both programs + a mock Jupiter in LiteSVM"
 [dependencies]
 proof-registry = { path = "../../programs/proof-registry", features = ["no-entrypoint"] }
 proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
+agent-vault = { path = "../../programs/agent-vault", features = ["no-entrypoint"] }
 mock-jupiter = { path = "../../tests/mock-jupiter", features = ["no-entrypoint"] }
 fp-core = { path = "../fp-core" }
 fp-agent = { path = "../fp-agent" }
