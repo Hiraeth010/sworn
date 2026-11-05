@@ -1,7 +1,7 @@
 import "server-only";
+import { SERVER_RPC_URL } from "./rpc";
 import { cacheLife } from "next/cache";
 import {
-  RPC_URL,
   VAULT_PROGRAM,
   HOLD,
   decodeVault,
@@ -23,7 +23,7 @@ import type { Values } from "./render";
 const bs58 = (b: Buffer) => new PublicKey(b.length === 32 ? b : Buffer.concat([b, Buffer.alloc(32 - b.length)])).toBase58();
 
 async function rpc<T>(method: string, params: unknown[]): Promise<T> {
-  const res = await fetch(RPC_URL, {
+  const res = await fetch(SERVER_RPC_URL, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),

@@ -1,7 +1,8 @@
 import "server-only";
+import { SERVER_RPC_URL } from "./rpc";
 import { cacheLife } from "next/cache";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { RPC_URL, TOKENS, pdas, pythFeedAccount, readPythPrice, decodeEpoch, epochLabel } from "./program";
+import { TOKENS, pdas, pythFeedAccount, readPythPrice, decodeEpoch, epochLabel } from "./program";
 import { listVaults } from "./vaults";
 import { listAgents } from "./agents-data";
 import { agentPdas, decodeDecision } from "./agent";
@@ -18,7 +19,7 @@ export async function getStatus(): Promise<Status> {
   "use cache";
   cacheLife({ stale: 30, revalidate: 30, expire: 600 });
   const checks: Check[] = [];
-  const conn = new Connection(RPC_URL, "confirmed");
+  const conn = new Connection(SERVER_RPC_URL, "confirmed");
   let now = Math.floor(Date.now() / 1000);
   try {
     const slot = await conn.getSlot();

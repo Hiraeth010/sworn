@@ -1,10 +1,11 @@
 import "server-only";
+import { SERVER_RPC_URL } from "./rpc";
 import { cacheLife } from "next/cache";
 import { BorshAccountsCoder, BorshInstructionCoder, utils, type Idl } from "@coral-xyz/anchor";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { createHash } from "node:crypto";
 import regIdlJson from "./idl/proof_registry.json";
-import { RPC_URL, REGISTRY_PROGRAM } from "./program";
+import { REGISTRY_PROGRAM } from "./program";
 
 const regIdl = regIdlJson as Idl;
 const ixCoder = new BorshInstructionCoder(regIdl);
@@ -28,7 +29,7 @@ export type ModelInfo = { address: string; commitmentId: string; configHash: str
 export async function getModel(address: string): Promise<ModelInfo | null> {
   "use cache";
   cacheLife("hours");
-  const a = await new Connection(RPC_URL, "confirmed").getAccountInfo(new PublicKey(address));
+  const a = await new Connection(SERVER_RPC_URL, "confirmed").getAccountInfo(new PublicKey(address));
   if (!a) return null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const m: any = accCoder.decode("Model", a.data);
@@ -67,7 +68,7 @@ type RawIx = { programId: PublicKey; accounts: PublicKey[]; data: Buffer };
 export async function rebuildJob(jobAddress: string): Promise<RebuiltJob | null> {
   "use cache";
   cacheLife("days");
-  const conn = new Connection(RPC_URL, "confirmed");
+  const conn = new Connection(SERVER_RPC_URL, "confirmed");
   const job = new PublicKey(jobAddress);
   const sigs = await conn.getSignaturesForAddress(job, { limit: 50 });
   let post: { prompt: number[]; requester: string; model: string; tx: string } | null = null;

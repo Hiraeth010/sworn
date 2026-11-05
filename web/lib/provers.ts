@@ -1,9 +1,10 @@
 import "server-only";
+import { SERVER_RPC_URL } from "./rpc";
 import { cacheLife } from "next/cache";
 import { BorshAccountsCoder, type Idl } from "@coral-xyz/anchor";
 import { Connection, PublicKey } from "@solana/web3.js";
 import regIdlJson from "./idl/proof_registry.json";
-import { RPC_URL, REGISTRY_PROGRAM } from "./program";
+import { REGISTRY_PROGRAM } from "./program";
 
 const coder = new BorshAccountsCoder(regIdlJson as Idl);
 
@@ -39,7 +40,7 @@ export async function getProvers(): Promise<{ provers: ProverRow[]; rules: Regis
   "use cache";
   cacheLife({ stale: 60, revalidate: 60, expire: 3600 });
   try {
-    const conn = new Connection(RPC_URL, "confirmed");
+    const conn = new Connection(SERVER_RPC_URL, "confirmed");
     const raw = await conn.getProgramAccounts(REGISTRY_PROGRAM, { filters: [{ memcmp: { offset: 0, bytes: b58(coder.accountDiscriminator("Prover")) } }] });
     const provers = raw
       .map((r) => {

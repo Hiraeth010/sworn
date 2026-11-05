@@ -2,6 +2,8 @@
 # Run BONK Bot (web/scripts/agent-bot.ts), a demo AI agent trading tBONK through an agent vault, under a
 # supervisor loop that restarts it if it exits. Logs to devnet/logs/agent-bot.log. Stop: bash devnet/stop_agents.sh
 cd "$(dirname "$0")/../web"
+# The bot's RPC: the private one in keys/devnet-rpc.url (gitignored) if present.
+[ -f ../keys/devnet-rpc.url ] && export NEXT_PUBLIC_SOLANA_RPC="$(cat ../keys/devnet-rpc.url)"
 (
   while true; do
     echo "$(date -u +%FT%TZ) supervisor: starting BONK Bot" >> ../devnet/logs/agent-bot.log

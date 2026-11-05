@@ -1,12 +1,13 @@
 import "server-only";
+import { SERVER_RPC_URL } from "./rpc";
 import { cacheLife } from "next/cache";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { RPC_URL, readPythPrice, pythFeedAccount, tokenByMint } from "./program";
+import { readPythPrice, pythFeedAccount, tokenByMint } from "./program";
 import { AGENT_PROGRAM, agentDiscriminator, decodeAgent, decodeDecision, fetchDecisionPrompt, type AgentAccount, type DecisionAccount } from "./agent";
 import { chatTurns } from "./template";
 import { decode } from "./tokenizer";
 
-const conn = () => new Connection(RPC_URL, "confirmed");
+const conn = () => new Connection(SERVER_RPC_URL, "confirmed");
 
 function encode58(bytes: Buffer): string {
   const A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
