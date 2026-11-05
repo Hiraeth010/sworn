@@ -41,3 +41,6 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# Llama 4 tokenizer (Meta-licensed; uploaded to Vercel by the CLI, not committed)
+/data/llama4-tokenizer.json

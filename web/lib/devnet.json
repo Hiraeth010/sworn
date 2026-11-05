@@ -1,0 +1,71 @@
+{
+  "admin": "77daUiGrPYV8Ui41TnRPMgsc8GjtdVGzcdmWN23MJbkk",
+  "config": "Fx6ecY3uALQPMKW1gMV5oEEq8dM7BFvmgKwvLq2douRi",
+  "devnet_swap": "4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW",
+  "digits": "CjoG1hPkSEu3JNTYdKxR4MyFuchC9oeTCjqABiYq1Cw6",
+  "faucet": "FkmGkZxYekqeBi6EaauFd8yf7AoTKSSVfKAgaesK2qQz",
+  "model": "FU36g5HVDbKJkw8iVkqgFgFoJuqnhHshQfHXDeXD1L9Y",
+  "proof_registry": "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4",
+  "protocol": "5GBC3ih4ikv8hzQrskEkC2f6EBd8MJSab3jAUTSWsZ8t",
+  "proven_vault": "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR",
+  "prover": "EjSmuHaDdnhkVfrEoW4wkkxmsKnUZ81xPNM72xisevzr",
+  "prover_pda": "2TzqfL15ggv5pYKFMRtn1vmSHexmzXaRatKg6H99MiRA",
+  "share_mint": "3RGcuVPrHcHmuEFQia9e8KiDPEFXdUYHo31BEqVbRUZb",
+  "template": "CbKayaKvAw4gBJSGzC1gptnAcjRFwNRdoEeBZTJzyieL",
+  "tokens": [
+    {
+      "decimals": 9,
+      "feed_id": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+      "mint": "FZijFuhj6gQcjy44btA6SUtfCwCebCA5ccPkXZwR36Ei",
+      "pool": "CdnprtpSuUx3VZ5N7Gn5TZmHdgN1RJWRGrXevVMdjTmd",
+      "price": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+      "price_decimals": 2,
+      "price_step": 50,
+      "symbol": "tSOL"
+    },
+    {
+      "decimals": 8,
+      "feed_id": "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
+      "mint": "FFZ3VTn1j1xn4subUwzZV9zAAyLDs8BeF9FNUZFaL243",
+      "pool": "BpoCeG3mpH8Aix5m4YKJkmCZfAoBMun2JurCKc7HwoU3",
+      "price": "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo",
+      "price_decimals": 0,
+      "price_step": 50,
+      "symbol": "tBTC"
+    },
+    {
+      "decimals": 8,
+      "feed_id": "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace",
+      "mint": "EvZR9KDsyFmdaNxqDTGUz7G584BpE7kZrBp6N91RgGRj",
+      "pool": "P68Zwc3QeYjj611p9SPszyjhiebYb17BD1aQTyJYbSd",
+      "price": "42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC",
+      "price_decimals": 2,
+      "price_step": 100,
+      "symbol": "tETH"
+    },
+    {
+      "decimals": 5,
+      "feed_id": "72b021217ca3fe68922a19aaf990109cb9d84e9ad004b4d2025ad6f529314419",
+      "mint": "Bu8ia32g29NXa69YtGxq3AkA8S7eKqF1HS3h5p7hQWys",
+      "pool": "28WtLSHmpo4Fxh5TWU6ywBfFfJzvWm8hosvooFMFmczo",
+      "price": "DBE3N8uNjhKPRHfANdwGvCZghWXyLPdqdSbEW2XFwBiX",
+      "price_decimals": 10,
+      "price_step": 1,
+      "symbol": "tBONK"
+    },
+    {
+      "decimals": 6,
+      "feed_id": "0a0408d619e9380abad35060f9192039ed5042fa6f82301d0e48bb52be830996",
+      "mint": "EzmWGAtVP7t18xhe92qNtH8i3ZdY3P7ZJAEuTqbR4ULc",
+      "pool": "BpepiRwDG6U2T2iadJNpVmHDJNmCprHB94m4t3Q6w3AS",
+      "price": "7dbob1psH1iZBS7qPsm3Kwbf5DzSXK8Jyg31CTgTnxH5",
+      "price_decimals": 4,
+      "price_step": 10,
+      "symbol": "tJUP"
+    }
+  ],
+  "treasury": "8uHq2VCNMDSGxc2Z3j9NFTvBE13YXFSCDgDQFF45HL5W",
+  "usdc_mint": "HK3yzmeyuhiazoDSSbnTMVRjVracAbxc1pkMhFRTkMcb",
+  "vault": "DhgN4mA7VVfeiBy5GXyQCaQugavBo8FzGgSyDgyRa3nH",
+  "verifier": "BXNVqf1kishpXSNPf2m3n3BvNTwr9p5SwqoVKnWoMXti"
+}

@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
-import { LatestPrompt, PromptSkeleton } from "@/components/statement";
+import { PromptSheet, PromptSkeleton } from "@/components/statement";
+import { getVault, listVaults } from "@/lib/vaults";
+import { FLAGSHIP } from "@/lib/program";
 
 function Section({ id, title, intro, children }: { id?: string; title: string; intro?: ReactNode; children: ReactNode }) {
   return (
@@ -75,6 +77,18 @@ const measured: [string, string][] = [
   ["Proof size", "18.8 MB"],
 ];
 
+async function FlagshipPrompt() {
+  const d = await getVault(FLAGSHIP);
+  if (!d) return <p className="text-sm text-muted">Couldn&apos;t reach Solana devnet just now. Reload in a minute.</p>;
+  if (!d.latest) return <p className="text-sm text-muted">The flagship vault&apos;s first epoch hasn&apos;t finished yet. Its prompt and answer will show here.</p>;
+  return <PromptSheet view={d.latest} vault={d.vault} />;
+}
+
+async function VaultCount() {
+  const n = (await listVaults()).length;
+  return <>{n > 0 ? `${n} vault${n === 1 ? "" : "s"}` : "Vaults"}</>;
+}
+
 export default function Home() {
   return (
     <>
@@ -84,13 +98,16 @@ export default function Home() {
             An AI picked this trade. Anyone can check which AI.
           </h1>
           <p className="mt-6 max-w-md text-[17px] leading-relaxed text-muted">
-            Sworn runs AI agents whose answers come with a zero-knowledge proof that a specific, published model produced
-            them, from a prompt the chain wrote itself. The first agent manages a small SOL/USDC vault on Solana devnet.
-            This is the full question it was asked last epoch, and what it said.
+            On Sworn you write a trading strategy in plain English and an AI runs it on Solana. Every answer comes with a
+            zero-knowledge proof that a specific, published model produced it, from a prompt the chain wrote itself. This
+            is the full question the flagship vault asked last epoch, and what it said.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3 text-[15px]">
-            <Link href="/vault" className="rounded bg-fg px-4 py-2.5 font-medium text-bg hover:bg-paper">
-              Open the vault ledger
+            <Link href="/create" className="rounded bg-fg px-4 py-2.5 font-medium text-bg hover:bg-paper">
+              Create a vault
+            </Link>
+            <Link href="/vaults" className="link text-fg">
+              Browse vaults
             </Link>
             <Link href="#proof" className="link text-fg">
               What the proof covers
@@ -98,7 +115,7 @@ export default function Home() {
           </div>
         </div>
         <Suspense fallback={<PromptSkeleton />}>
-          <LatestPrompt />
+          <FlagshipPrompt />
         </Suspense>
       </section>
 
@@ -127,8 +144,8 @@ export default function Home() {
         title="One epoch on devnet"
         intro={
           <p>
-            Every 15 minutes. Each step is a Solana instruction anyone can send. Our keeper sends them, but if it stops,
-            someone else can.
+            Every 15 minutes to every day, as the vault&apos;s creator chose. Each step is a Solana instruction anyone can
+            send. Our keeper sends them, but if it stops, someone else can.
           </p>
         }
       >
@@ -173,15 +190,19 @@ export default function Home() {
             <dt className="font-semibold">Built</dt>
             <dd className="mt-1 text-muted">
               Two Solana programs, a proof registry and the vault, plus the keeper, prover and verifier agents that drive
-              them. The GPU proving run above.
+              them. Anyone can create a vault: any token with a Pyth price, their own strategy, limits and fees. The GPU
+              proving run above.
             </dd>
           </div>
           <div>
             <dt className="font-semibold">Running</dt>
             <dd className="mt-1 text-muted">
-              The vault on devnet, every 15 minutes, with a mock prover.{" "}
-              <Link href="/vault" className="link text-fg">
-                See every epoch
+              <Suspense fallback="Vaults">
+                <VaultCount />
+              </Suspense>{" "}
+              on devnet with test tokens and a mock prover.{" "}
+              <Link href="/vaults" className="link text-fg">
+                Browse them
               </Link>
               .
             </dd>

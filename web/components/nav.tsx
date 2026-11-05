@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ConnectButton } from "./wallet";
 
 export function Wordmark({ className = "" }: { className?: string }) {
   return (
@@ -11,20 +12,21 @@ export function Wordmark({ className = "" }: { className?: string }) {
 export function Nav() {
   return (
     <header className="border-b border-line">
-      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
         <Link href="/" aria-label="Sworn home">
           <Wordmark />
         </Link>
-        <nav className="flex items-center gap-5 text-sm text-muted sm:gap-7">
-          <Link href="/#proof" className="hidden hover:text-fg sm:inline">
+        <nav className="flex items-center gap-4 text-sm text-muted sm:gap-6">
+          <Link href="/vaults" className="hover:text-fg">
+            Vaults
+          </Link>
+          <Link href="/create" className="hover:text-fg">
+            Create
+          </Link>
+          <Link href="/#proof" className="hidden hover:text-fg md:inline">
             What&apos;s proven
           </Link>
-          <Link href="/#epoch" className="hidden hover:text-fg sm:inline">
-            An epoch
-          </Link>
-          <Link href="/vault" className="text-fg hover:text-red">
-            Vault ledger
-          </Link>
+          <ConnectButton />
         </nav>
       </div>
     </header>

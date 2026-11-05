@@ -1,19 +1,27 @@
-//! fp-agent: run one role against an RPC node.
+//! fp-agent: run one role against an RPC node, for one vault or for every vault.
 //!
-//!   fp-agent keeper   --rpc URL --keypair FILE --vault PUBKEY --price PUBKEY [--devnet-swap POOL] [--reclaim-only]
-//!   fp-agent prover   --rpc URL --keypair FILE --vault PUBKEY --store DIR (--mock-answer 100050 | --prover-cmd PROG [ARG..] --)
-//!   fp-agent verifier --rpc URL --keypair FILE --vault PUBKEY --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR) [--challenge]
+//!   fp-agent keeper   --rpc URL --keypair FILE (--vault PUBKEY [--price PUBKEY] | --all) [--devnet-swap] [--reclaim-only]
+//!   fp-agent prover   --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock-answer 100050 | --mock-pick | --prover-cmd PROG [ARG..] --)
+//!   fp-agent verifier --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR) [--challenge]
 //!
 //! Common: --interval SECS (default 10), --once.
+//! --all: every vault of the proven-vault program, re-listed each minute.
+//! --price: the vault's Pyth account (default: the sponsored feed account for its feed id).
 //! --mock-answer takes the answer's token ids, comma-separated (end token is appended).
-//! --devnet-swap: execute trades through devnet-swap's POOL (needs the vault's devnet build).
+//! --mock-pick: answer with one of the vault's own allowed answers (devnet, no GPU).
+//! --devnet-swap: execute trades through devnet-swap's pool for each vault's token (devnet build).
 //! --reclaim-only: close every finished epoch's job (rent back to the snapshot payer), then exit.
-//!   For a vault nobody runs any more; it starts no new epochs.
 
-use std::{collections::HashMap, path::PathBuf, str::FromStr, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    str::FromStr,
+    time::{Duration, Instant},
+};
 
-use fp_agent::{chain::rpc::RpcChain, keeper::Keeper, proof::LocalStore, prover, verifier, Chain};
-use solana_sdk::{pubkey::Pubkey, signature::read_keypair_file};
+use anchor_lang::Discriminator;
+use fp_agent::{chain::rpc::RpcChain, keeper::Keeper, proof::LocalStore, prover, state, verifier, Action, Chain};
+use solana_sdk::{pubkey::Pubkey, signature::read_keypair_file, signature::Keypair};
 
 fn usage() -> ! {
     eprintln!("{}", include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
@@ -33,7 +41,7 @@ fn parse() -> Args {
     let (mut flags, mut switches, mut prover_cmd) = (HashMap::new(), vec![], vec![]);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--once" | "--challenge" | "--mock" | "--reclaim-only" => switches.push(a),
+            "--once" | "--challenge" | "--mock" | "--reclaim-only" | "--all" | "--devnet-swap" | "--mock-pick" => switches.push(a),
             "--prover-cmd" => {
                 for x in it.by_ref() {
                     if x == "--" {
@@ -66,44 +74,27 @@ impl Args {
     }
 }
 
-fn main() {
-    let a = parse();
-    let mut chain = RpcChain::new(a.get("--rpc"));
-    let key = read_keypair_file(a.get("--keypair")).expect("keypair");
-    let vault = a.pubkey("--vault");
-    let interval = Duration::from_secs(a.flags.get("--interval").map(|s| s.parse().unwrap()).unwrap_or(10));
-    let store = || Box::new(LocalStore::new(PathBuf::from(a.get("--store"))));
+type Tick = Box<dyn FnMut(&mut dyn Chain) -> fp_agent::Result<Vec<Action>>>;
 
-    let mut tick: Box<dyn FnMut(&mut dyn Chain) -> fp_agent::Result<Vec<fp_agent::Action>>> = match a.role.as_str() {
+/// One role's agent for one vault.
+fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_agent::Result<Tick> {
+    let store = || Box::new(LocalStore::new(PathBuf::from(a.get("--store"))));
+    Ok(match a.role.as_str() {
         "keeper" => {
-            // Without --devnet-swap there is no executor yet: settled epochs void after execute_secs.
-            let price = a.pubkey("--price");
+            let price = match a.flags.get("--price") {
+                Some(p) => Pubkey::from_str(p).map_err(|e| e.to_string())?,
+                None => state::pyth_feed_account(&state::vault(chain, &vault)?.pyth_feed_id),
+            };
             let executor: Option<Box<dyn fp_agent::keeper::Executor>> =
-                a.flags.get("--devnet-swap").map(|_| Box::new(fp_agent::keeper::DevnetSwap { pool: a.pubkey("--devnet-swap"), price }) as _);
+                if a.has("--devnet-swap") { Some(Box::new(fp_agent::keeper::DevnetSwap)) } else { None };
             let mut k = Keeper { key, vault, price, executor, reclaim_from: 0 };
-            if a.has("--reclaim-only") {
-                let mut n = 0;
-                loop {
-                    match k.reclaim(&mut chain) {
-                        Ok(Some(act)) => {
-                            n += matches!(act, fp_agent::Action::CloseJob(_)) as u32;
-                            println!("keeper: {act:?}");
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            eprintln!("keeper: reclaim: {}", e.lines().next().unwrap_or(""));
-                            std::thread::sleep(interval);
-                        }
-                    }
-                }
-                println!("keeper: closed {n} jobs");
-                return;
-            }
             Box::new(move |c| k.tick(c))
         }
         "prover" => {
             let p: Box<dyn prover::Prover> = if let Some(ids) = a.flags.get("--mock-answer") {
-                Box::new(prover::MockProver { answer: ids.split(',').map(|x| x.trim().parse().unwrap()).collect() })
+                Box::new(prover::MockProver::fixed(ids.split(',').map(|x| x.trim().parse().unwrap()).collect()))
+            } else if a.has("--mock-pick") {
+                Box::new(prover::MockProver::pick())
             } else if !a.prover_cmd.is_empty() {
                 Box::new(prover::CommandProver { program: a.prover_cmd[0].clone(), args: a.prover_cmd[1..].to_vec(), work_dir: PathBuf::from(a.get("--store")).join("work") })
             } else {
@@ -128,13 +119,98 @@ fn main() {
             Box::new(move |c| Ok(v.tick(c)?.into_iter().collect()))
         }
         _ => usage(),
-    };
+    })
+}
+
+/// Every (v2-sized) Vault account of the proven-vault program. Sent as plain JSON: the devnet RPC
+/// rejects the extra fields solana-client adds to getProgramAccounts.
+fn list_vaults(chain: &RpcChain) -> fp_agent::Result<Vec<Pubkey>> {
+    use solana_client::rpc_request::RpcRequest;
+    use solana_sdk::bs58;
+    let size = 8 + <proven_vault::state::Vault as anchor_lang::Space>::INIT_SPACE;
+    let params = serde_json::json!([
+        proven_vault::ID.to_string(),
+        {
+            "encoding": "base64",
+            "dataSlice": { "offset": 0, "length": 0 },
+            "filters": [
+                { "dataSize": size },
+                { "memcmp": { "offset": 0, "bytes": bs58::encode(proven_vault::state::Vault::DISCRIMINATOR).into_string() } }
+            ]
+        }
+    ]);
+    let res: serde_json::Value = chain.client.send(RpcRequest::GetProgramAccounts, params).map_err(|e| e.to_string())?;
+    Ok(res
+        .as_array()
+        .ok_or("getProgramAccounts: not a list")?
+        .iter()
+        .filter_map(|a| a["pubkey"].as_str()?.parse().ok())
+        .collect())
+}
+
+fn main() {
+    let a = parse();
+    let mut chain = RpcChain::new(a.get("--rpc"));
+    let key_path = a.get("--keypair").to_string();
+    let key = || read_keypair_file(&key_path).expect("keypair");
+    let interval = Duration::from_secs(a.flags.get("--interval").map(|s| s.parse().unwrap()).unwrap_or(10));
+
+    if a.role == "keeper" && a.has("--reclaim-only") {
+        let vault = a.pubkey("--vault");
+        let mut k = Keeper { key: key(), vault, price: Pubkey::default(), executor: None, reclaim_from: 0 };
+        let mut n = 0;
+        loop {
+            match k.reclaim(&mut chain) {
+                Ok(Some(act)) => {
+                    n += matches!(act, Action::CloseJob(_)) as u32;
+                    println!("keeper: {act:?}");
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    eprintln!("keeper: reclaim: {}", e.lines().next().unwrap_or(""));
+                    std::thread::sleep(interval);
+                }
+            }
+        }
+        println!("keeper: closed {n} jobs");
+        return;
+    }
+
+    let all = a.has("--all");
+    let mut agents: HashMap<Pubkey, Tick> = HashMap::new();
+    let mut listed = Instant::now() - Duration::from_secs(3600);
+    if !all {
+        let vault = a.pubkey("--vault");
+        agents.insert(vault, make_agent(&a, &chain, key(), vault).unwrap_or_else(|e| panic!("{e}")));
+    }
 
     loop {
-        match tick(&mut chain) {
-            Ok(done) if !done.is_empty() => println!("{}: {done:?}", a.role),
-            Ok(_) => {}
-            Err(e) => eprintln!("{}: {e}", a.role),
+        if all && listed.elapsed() >= Duration::from_secs(60) {
+            listed = Instant::now();
+            match list_vaults(&chain) {
+                Ok(vs) => {
+                    for v in vs {
+                        if agents.contains_key(&v) {
+                            continue;
+                        }
+                        match make_agent(&a, &chain, key(), v) {
+                            Ok(t) => {
+                                println!("{}: now running vault {v}", a.role);
+                                agents.insert(v, t);
+                            }
+                            Err(e) => eprintln!("{}: skip vault {v}: {e}", a.role),
+                        }
+                    }
+                }
+                Err(e) => eprintln!("{}: list vaults: {e}", a.role),
+            }
+        }
+        for (v, tick) in agents.iter_mut() {
+            match tick(&mut chain) {
+                Ok(done) if !done.is_empty() => println!("{} {}: {done:?}", a.role, &v.to_string()[..8]),
+                Ok(_) => {}
+                Err(e) => eprintln!("{} {}: {}", a.role, &v.to_string()[..8], e.lines().next().unwrap_or("")),
+            }
         }
         if a.has("--once") {
             break;

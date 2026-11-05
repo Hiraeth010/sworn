@@ -53,12 +53,39 @@ table,
   color: var(--paper);
 }
 
-a.link {
+.link {
   text-decoration: underline;
   text-decoration-color: var(--line-strong);
   text-underline-offset: 4px;
   transition: text-decoration-color 0.15s;
 }
-a.link:hover {
+.link:hover {
   text-decoration-color: var(--red);
+}
+
+/* Wallet picker (wallet-adapter modal) in the site's colors */
+.wallet-adapter-modal-wrapper {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: 0 30px 60px -20px rgb(0 0 0 / 0.8);
+  font-family: var(--font-sans);
+}
+.wallet-adapter-modal-title {
+  color: var(--fg);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.wallet-adapter-modal-overlay {
+  background: rgb(0 0 0 / 0.6);
+}
+.wallet-adapter-button {
+  font-family: var(--font-sans);
+  border-radius: 4px;
+}
+.wallet-adapter-modal-list .wallet-adapter-button:not([disabled]):hover {
+  background: var(--line);
+}
+.wallet-adapter-modal-button-close {
+  background: var(--line);
 }
