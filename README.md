@@ -14,7 +14,11 @@ attest → challenge window → finalize → settle → execute through devnet-s
 100 test USDC into 80 USDC + 0.2087 SOL. Proofs on devnet are mock until a GPU prover is attached.
 Vault 1 (`devnet/devnet-vault1.json`) traded 51 of 57 epochs. Its 240 s snapshot window was shorter
 than devnet Pyth's ~306 s update interval, so 3-4 epochs in every 17 had no price in the window; vault 2
-uses 450 s. `fp-devnet setup` builds it all; `devnet/run_agents.sh` runs the agents.
+uses 450 s. Each finished epoch's job account (0.0239 SOL of rent) is closed by the keeper and the
+rent goes back to whoever paid for the snapshot (`close_job`: only the requester may close, and the
+vault only after the epoch is executed or voided); vault 1's 52 jobs returned 1.243 SOL.
+`fp-devnet setup` builds it all; `devnet/run_agents.sh` runs the agents;
+`fp-agent keeper --reclaim-only` closes a retired vault's finished jobs.
 
 ## Layout
 

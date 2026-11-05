@@ -1,12 +1,14 @@
 //! fp-agent: run one role against an RPC node.
 //!
-//!   fp-agent keeper   --rpc URL --keypair FILE --vault PUBKEY --price PUBKEY [--devnet-swap POOL]
+//!   fp-agent keeper   --rpc URL --keypair FILE --vault PUBKEY --price PUBKEY [--devnet-swap POOL] [--reclaim-only]
 //!   fp-agent prover   --rpc URL --keypair FILE --vault PUBKEY --store DIR (--mock-answer 100050 | --prover-cmd PROG [ARG..] --)
 //!   fp-agent verifier --rpc URL --keypair FILE --vault PUBKEY --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR) [--challenge]
 //!
 //! Common: --interval SECS (default 10), --once.
 //! --mock-answer takes the answer's token ids, comma-separated (end token is appended).
 //! --devnet-swap: execute trades through devnet-swap's POOL (needs the vault's devnet build).
+//! --reclaim-only: close every finished epoch's job (rent back to the snapshot payer), then exit.
+//!   For a vault nobody runs any more; it starts no new epochs.
 
 use std::{collections::HashMap, path::PathBuf, str::FromStr, time::Duration};
 
@@ -31,7 +33,7 @@ fn parse() -> Args {
     let (mut flags, mut switches, mut prover_cmd) = (HashMap::new(), vec![], vec![]);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--once" | "--challenge" | "--mock" => switches.push(a),
+            "--once" | "--challenge" | "--mock" | "--reclaim-only" => switches.push(a),
             "--prover-cmd" => {
                 for x in it.by_ref() {
                     if x == "--" {
@@ -79,6 +81,24 @@ fn main() {
             let executor: Option<Box<dyn fp_agent::keeper::Executor>> =
                 a.flags.get("--devnet-swap").map(|_| Box::new(fp_agent::keeper::DevnetSwap { pool: a.pubkey("--devnet-swap"), price }) as _);
             let mut k = Keeper { key, vault, price, executor, reclaim_from: 0 };
+            if a.has("--reclaim-only") {
+                let mut n = 0;
+                loop {
+                    match k.reclaim(&mut chain) {
+                        Ok(Some(act)) => {
+                            n += matches!(act, fp_agent::Action::CloseJob(_)) as u32;
+                            println!("keeper: {act:?}");
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            eprintln!("keeper: reclaim: {}", e.lines().next().unwrap_or(""));
+                            std::thread::sleep(interval);
+                        }
+                    }
+                }
+                println!("keeper: closed {n} jobs");
+                return;
+            }
             Box::new(move |c| k.tick(c))
         }
         "prover" => {
