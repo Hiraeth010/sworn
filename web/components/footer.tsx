@@ -7,8 +7,11 @@ export function Footer() {
       <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm text-faint sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <Wordmark className="text-muted" />
         <div className="flex flex-wrap gap-x-6 gap-y-2">
-          <Link href="/vault" className="hover:text-fg">
-            Vault ledger
+          <Link href="/vaults" className="hover:text-fg">
+            Vaults
+          </Link>
+          <Link href="/create" className="hover:text-fg">
+            Create a vault
           </Link>
           <span>Running on Solana devnet</span>
         </div>
