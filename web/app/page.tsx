@@ -74,7 +74,7 @@ export default function Home() {
         <div className="pointer-events-none absolute left-1/2 top-40 h-[420px] w-[620px] -translate-x-1/2 rounded-full bg-seal/10 blur-[120px]" />
         <div className="relative mx-auto max-w-6xl px-4 pb-24 pt-24 text-center sm:px-6 sm:pt-32">
           <div className="flex justify-center">
-            <SectionLabel n="——">Verifiable AI on Solana</SectionLabel>
+            <SectionLabel n="✦">Verifiable AI on Solana</SectionLabel>
           </div>
           <Headline
             as="h1"

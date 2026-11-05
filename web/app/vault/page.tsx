@@ -130,7 +130,7 @@ async function Ledger() {
 export default function VaultPage() {
   return (
     <div className="mx-auto max-w-6xl px-4 pb-28 pt-20 sm:px-6">
-      <SectionLabel n="——">Live on Solana devnet</SectionLabel>
+      <SectionLabel n="✦">Live on Solana devnet</SectionLabel>
       <Headline as="h1" a="The vault," b="in the open." className="mt-6 text-5xl sm:text-7xl" />
       <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted">
         Every epoch the program writes the prompt, the model answers, a prover proves it, and the vault trades. Here is
