@@ -1,143 +1,142 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { getVault, usd, decisionLabel, tradeLabel, explorer, ADDR, type Epoch } from "@/lib/chain";
-import { StatementCard } from "@/components/statement";
+import { PromptSheet } from "@/components/statement";
 import { Ago, NextEpoch } from "@/components/time";
-import { Headline, Pill, SectionLabel } from "@/components/ui";
 
 export const metadata: Metadata = {
-  title: "Live vault",
-  description: "Every epoch of the Sworn vault on Solana devnet: the prompt, the model's proven answer, and the trade.",
+  title: "Vault ledger",
+  description: "Every epoch of the Sworn vault on Solana devnet: the prompt, the model's answer, and the trade.",
 };
 
-const stateTone = (e: Epoch) => (e.state === "executed" ? "ok" : e.state === "voided" ? "muted" : "seal") as "ok" | "muted" | "seal";
+const stateText: Record<Epoch["state"], string> = {
+  snapshotted: "proving",
+  settled: "settled",
+  executed: "done",
+  voided: "void",
+};
 
 async function Ledger() {
   const v = await getVault();
   if (!v)
-    return (
-      <div className="rounded-2xl border border-line-strong p-8 text-muted">
-        Can&apos;t reach Solana devnet right now. This page refreshes every 30 seconds.
-      </div>
-    );
+    return <p className="text-muted">Couldn&apos;t reach Solana devnet just now. This page refreshes every 30 seconds.</p>;
   const price = v.lastPriceCents / 100;
   const nav = v.usdc + v.sol * price;
   const solPct = nav > 0 ? Math.round(((v.sol * price) / nav) * 100) : 0;
-  const latest = v.epochs[0];
-  const stats = [
-    { k: "Net asset value", v: usd(nav) },
-    { k: "Allocation", v: `${solPct}% SOL` },
-    { k: "SOL price (oracle)", v: usd(price) },
-    { k: "Epochs", v: String(v.epochs.length) },
-    {
-      k: v.epochOpen ? "Epoch open" : "Next epoch in",
-      v: v.epochOpen ? "Proving…" : <NextEpoch genesisTs={v.genesisTs} epochSecs={v.epochSecs} />,
-    },
-  ];
+  const latest = v.epochs.find((e) => e.state === "executed" || e.state === "voided") ?? v.epochs[0];
+  const skipped = v.epochs.length ? v.epochs[0].index - v.epochs.length : 0;
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-3 lg:grid-cols-5">
-        {stats.map((s) => (
-          <div key={s.k} className="bg-bg p-5">
-            <div className="label !text-[10px] text-faint">{s.k}</div>
-            <div className="mt-2 font-mono text-xl text-fg sm:text-2xl">{s.v}</div>
+      <dl className="grid grid-cols-2 gap-y-6 border-y border-line py-6 sm:grid-cols-4">
+        {[
+          ["Value", usd(nav)],
+          ["Holding", `${v.sol.toFixed(3)} SOL · ${v.usdc.toFixed(2)} USDC (${solPct}% SOL)`],
+          ["Last oracle price", usd(price)],
+          [v.epochOpen ? "Current epoch" : "Next epoch", v.epochOpen ? "proving" : <NextEpoch key="n" genesisTs={v.genesisTs} epochSecs={v.epochSecs} />],
+        ].map(([k, val], i) => (
+          <div key={i} className="pr-4">
+            <dt className="text-[13px] text-faint">{k}</dt>
+            <dd className="mt-1 font-mono text-[15px] text-fg">{val}</dd>
           </div>
         ))}
-      </div>
+      </dl>
 
-      <div className="mt-16 grid gap-12 lg:grid-cols-[1fr_1.1fr]">
+      <div className="mt-14 grid gap-12 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:gap-16">
         <div>
-          <SectionLabel n="A">Latest statement</SectionLabel>
-          <div className="mt-6">{latest ? <StatementCard e={latest} /> : <p className="text-muted">No epochs yet.</p>}</div>
+          <h2 className="mb-5 text-[22px] font-semibold tracking-[-0.02em]">Latest prompt and answer</h2>
+          {latest ? <PromptSheet e={latest} /> : <p className="text-muted">No epochs yet.</p>}
         </div>
         <div>
-          <SectionLabel n="B">Rules the program enforces</SectionLabel>
-          <dl className="mt-6 divide-y divide-line border-y border-line">
+          <h2 className="mb-5 text-[22px] font-semibold tracking-[-0.02em]">Rules in the program</h2>
+          <dl className="text-[15px]">
             {[
-              { k: "Epoch length", v: `${v.epochSecs / 60} minutes` },
-              { k: "Max move per epoch", v: `${v.maxMoveBps / 100}% of the vault` },
-              { k: "Max slippage", v: `${v.maxSlippageBps / 100}%` },
-              { k: "Model", v: "Llama 4 Maverick, committed weights" },
-              { k: "Acceptance", v: "Exact match only" },
-            ].map((r) => (
-              <div key={r.k} className="flex justify-between gap-4 py-4">
-                <dt className="label pt-0.5 text-faint">{r.k}</dt>
-                <dd className="text-right text-fg">{r.v}</dd>
+              ["Epoch length", `${v.epochSecs / 60} minutes`],
+              ["Largest move per epoch", `${v.maxMoveBps / 100}% of the vault`],
+              ["Maximum slippage", `${v.maxSlippageBps / 100}%`],
+              ["Allowed answers", "0, 20, 40, 60, 80, 100 (% in SOL)"],
+              ["Proof acceptance", "exact match only"],
+              ["Prompt changes", "30-minute timelock"],
+            ].map(([k, val]) => (
+              <div key={k} className="flex justify-between gap-6 border-b border-line py-3">
+                <dt className="text-muted">{k}</dt>
+                <dd className="text-right">{val}</dd>
               </div>
             ))}
           </dl>
-          <div className="mt-6 flex flex-wrap gap-x-6 gap-y-2">
-            {[
-              ["Vault account", ADDR.vault],
-              ["Vault program", ADDR.provenVault],
-              ["Proof registry", ADDR.proofRegistry],
-            ].map(([k, a]) => (
-              <a key={a} href={explorer(a)} target="_blank" rel="noreferrer" className="label text-muted hover:text-seal">
-                {k} ↗
-              </a>
-            ))}
-          </div>
+          <p className="mt-6 text-sm leading-relaxed text-muted">
+            On Solana Explorer:{" "}
+            <a href={explorer(ADDR.vault)} target="_blank" rel="noreferrer" className="link text-fg">
+              vault
+            </a>
+            ,{" "}
+            <a href={explorer(ADDR.provenVault)} target="_blank" rel="noreferrer" className="link text-fg">
+              vault program
+            </a>
+            ,{" "}
+            <a href={explorer(ADDR.proofRegistry)} target="_blank" rel="noreferrer" className="link text-fg">
+              proof registry
+            </a>
+            .
+          </p>
         </div>
       </div>
 
-      <div className="mt-20">
-        <SectionLabel n="C">Every epoch</SectionLabel>
-        <div className="mt-6 overflow-x-auto rounded-2xl border border-line">
-          <table className="w-full min-w-[760px] text-left text-sm">
-            <thead>
-              <tr className="border-b border-line">
-                {["Epoch", "When", "SOL price", "NAV", "Held", "Proven answer", "Trade", "Status"].map((h) => (
-                  <th key={h} className="label px-4 py-3 !text-[10px] font-normal text-faint">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {v.epochs.map((e) => (
-                <tr key={e.index} className="border-b border-line last:border-0 hover:bg-raised/60">
-                  <td className="px-4 py-3.5 font-mono">
-                    <a href={explorer(e.address)} target="_blank" rel="noreferrer" className="hover:text-seal">
-                      #{e.index}
-                    </a>
-                  </td>
-                  <td className="px-4 py-3.5 text-muted">
-                    <Ago ts={e.publishTime} />
-                  </td>
-                  <td className="px-4 py-3.5 font-mono">{usd(e.priceCents / 100)}</td>
-                  <td className="px-4 py-3.5 font-mono">{usd(e.navUsd, 0)}</td>
-                  <td className="px-4 py-3.5 font-mono text-muted">{e.solPct}% SOL</td>
-                  <td className="px-4 py-3.5 text-seal-soft">{decisionLabel(e.decision)}</td>
-                  <td className="px-4 py-3.5 font-mono text-xs text-muted">{tradeLabel(e) ?? "—"}</td>
-                  <td className="px-4 py-3.5">
-                    <Pill tone={stateTone(e)}>{e.state}</Pill>
-                  </td>
-                </tr>
+      <h2 className="mb-5 mt-20 text-[22px] font-semibold tracking-[-0.02em]">Every epoch</h2>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] text-left text-[14px]">
+          <thead className="text-[13px] text-faint">
+            <tr className="border-b border-line-strong">
+              {["Epoch", "When", "SOL", "Value", "Was", "Answer", "Trade", ""].map((h, i) => (
+                <th key={i} className="py-2.5 pr-4 font-normal">
+                  {h}
+                </th>
               ))}
-            </tbody>
-          </table>
-        </div>
-        <p className="mt-4 text-sm text-faint">
-          Devnet preview: proofs here are simulated by a mock prover until the GPU prover is attached. The same flow ran
-          with real FlashProve proofs on H100s (25 of 25 verified). Data refreshes every 30 seconds.
-        </p>
+            </tr>
+          </thead>
+          <tbody className="font-mono text-[13px]">
+            {v.epochs.map((e) => (
+              <tr key={e.index} className="border-b border-line">
+                <td className="py-3 pr-4">
+                  <a href={explorer(e.address)} target="_blank" rel="noreferrer" className="link">
+                    {e.index}
+                  </a>
+                </td>
+                <td className="py-3 pr-4 font-sans text-muted">
+                  <Ago ts={e.publishTime} />
+                </td>
+                <td className="py-3 pr-4">{(e.priceCents / 100).toFixed(2)}</td>
+                <td className="py-3 pr-4">{usd(e.navUsd, 0)}</td>
+                <td className="py-3 pr-4 text-muted">{e.solPct}%</td>
+                <td className="py-3 pr-4">{decisionLabel(e.decision)}</td>
+                <td className="py-3 pr-4 text-muted">{tradeLabel(e) ?? ""}</td>
+                <td className={`py-3 font-sans ${e.state === "executed" ? "text-ok" : "text-faint"}`}>{stateText[e.state]}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
+      <p className="mt-5 max-w-2xl text-sm leading-relaxed text-faint">
+        Proofs on devnet come from a mock prover until a GPU prover is attached; the same flow ran with real proofs on
+        H100s.
+        {skipped > 0 &&
+          ` ${skipped} epoch${skipped === 1 ? " was" : "s were"} skipped while our agents were offline; nobody else ran a keeper.`}{" "}
+        Refreshes every 30 seconds.
+      </p>
     </>
   );
 }
 
 export default function VaultPage() {
   return (
-    <div className="mx-auto max-w-6xl px-4 pb-28 pt-20 sm:px-6">
-      <SectionLabel n="✦">Live on Solana devnet</SectionLabel>
-      <Headline as="h1" a="The vault," b="in the open." className="mt-6 text-5xl sm:text-7xl" />
-      <p className="mt-6 max-w-xl text-lg leading-relaxed text-muted">
-        Every epoch the program writes the prompt, the model answers, a prover proves it, and the vault trades. Here is
-        all of it, straight from the chain.
+    <div className="mx-auto max-w-6xl px-4 pb-24 pt-14 sm:px-6 sm:pt-20">
+      <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.04em] sm:text-[52px]">Vault ledger</h1>
+      <p className="mt-4 max-w-xl text-[17px] leading-relaxed text-muted">
+        Vault 2 on Solana devnet. Every epoch the program writes a prompt, the model answers, and the vault trades on the
+        answer. All of it below comes straight from the chain.
       </p>
-      <div className="mt-14">
-        <Suspense fallback={<div className="h-96 animate-pulse rounded-2xl border border-line bg-raised/50" />}>
+      <div className="mt-10">
+        <Suspense fallback={<div className="h-96" />}>
           <Ledger />
         </Suspense>
       </div>

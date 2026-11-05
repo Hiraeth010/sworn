@@ -1,42 +1,39 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #0a0b0e;
-  --bg-raised: #111318;
-  --line: rgb(237 233 225 / 0.09);
-  --line-strong: rgb(237 233 225 / 0.18);
-  --fg: #ede9e1;
-  --muted: #8d9099;
-  --faint: #5c6069;
-  --seal: #ee6a4f;
-  --seal-soft: #f2a48f;
-  --paper: #eeeae2;
-  --ink: #15161a;
-  --ink-muted: #5e5b55;
-  --ok: #7fcf9a;
+  --bg: #0f0e0c;
+  --raised: #171613;
+  --line: rgb(236 231 221 / 0.1);
+  --line-strong: rgb(236 231 221 / 0.2);
+  --fg: #ece7dd;
+  --muted: #a39e93;
+  --faint: #6f6b63;
+  --red: #e0482f;
+  --paper: #efe9dc;
+  --ink: #1d1b17;
+  --ink-muted: #6a655b;
+  --ok: #8fc79f;
 }
 
 @theme inline {
   --color-bg: var(--bg);
-  --color-raised: var(--bg-raised);
+  --color-raised: var(--raised);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
   --color-faint: var(--faint);
-  --color-seal: var(--seal);
-  --color-seal-soft: var(--seal-soft);
+  --color-red: var(--red);
   --color-paper: var(--paper);
   --color-ink: var(--ink);
   --color-ink-muted: var(--ink-muted);
   --color-ok: var(--ok);
-  --font-sans: var(--font-inter-tight), system-ui, sans-serif;
+  --font-sans: var(--font-schibsted), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
 html {
   color-scheme: dark;
-  scroll-behavior: smooth;
 }
 
 body {
@@ -46,70 +43,22 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+table,
+.font-mono {
+  font-variant-numeric: tabular-nums;
+}
+
 ::selection {
-  background: var(--seal);
-  color: var(--bg);
+  background: var(--red);
+  color: var(--paper);
 }
 
-/* Big tight display type */
-.display {
-  font-weight: 500;
-  letter-spacing: -0.055em;
-  line-height: 0.98;
+a.link {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 4px;
+  transition: text-decoration-color 0.15s;
 }
-
-/* Small mono caps labels */
-.label {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
-/* Faint grid behind the hero */
-.grid-bg {
-  background-image:
-    linear-gradient(var(--line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--line) 1px, transparent 1px);
-  background-size: 64px 64px;
-  mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, black 20%, transparent 75%);
-}
-
-@keyframes spin-slow {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.spin-slow {
-  animation: spin-slow 90s linear infinite;
-}
-
-@keyframes marquee {
-  to {
-    transform: translateX(-50%);
-  }
-}
-.marquee {
-  animation: marquee 40s linear infinite;
-}
-
-@keyframes pulse-dot {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-.pulse-dot {
-  animation: pulse-dot 2s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spin-slow,
-  .marquee,
-  .pulse-dot {
-    animation: none;
-  }
+a.link:hover {
+  text-decoration-color: var(--red);
 }

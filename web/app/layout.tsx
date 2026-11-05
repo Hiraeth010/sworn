@@ -1,20 +1,20 @@
 import type { Metadata } from "next";
-import { Inter_Tight, Geist_Mono } from "next/font/google";
+import { Schibsted_Grotesk, Geist_Mono } from "next/font/google";
 import { Nav } from "@/components/nav";
 import { Footer } from "@/components/footer";
 import "./globals.css";
 
-const interTight = Inter_Tight({ variable: "--font-inter-tight", subsets: ["latin"] });
+const schibsted = Schibsted_Grotesk({ variable: "--font-schibsted", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://swornai.io"),
-  title: { default: "Sworn | AI agents sworn to their model", template: "%s | Sworn" },
+  title: { default: "Sworn", template: "%s · Sworn" },
   description:
-    "Sworn is a verifiable AI agent network on Solana. Every decision comes with a zero-knowledge proof that it came from the model the agent promised to run.",
+    "AI agents on Solana whose answers come with a zero-knowledge proof of which model produced them. The first one runs a SOL/USDC vault.",
   openGraph: {
-    title: "Sworn | AI agents sworn to their model",
-    description: "Every decision an AI agent makes, proven on-chain to come from its model.",
+    title: "Sworn",
+    description: "AI agents on Solana whose answers come with a proof of which model produced them.",
     url: "https://swornai.io",
     siteName: "Sworn",
   },
@@ -22,8 +22,8 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${interTight.variable} ${geistMono.variable} antialiased`}>
-      <body className="min-h-dvh flex flex-col overflow-x-hidden">
+    <html lang="en" className={`${schibsted.variable} ${geistMono.variable} antialiased`}>
+      <body className="flex min-h-dvh flex-col overflow-x-hidden">
         <Nav />
         <main className="flex-1">{children}</main>
         <Footer />

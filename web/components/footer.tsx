@@ -1,22 +1,16 @@
 import Link from "next/link";
-import { SealMark } from "./seal";
+import { Wordmark } from "./nav";
 
 export function Footer() {
   return (
     <footer className="border-t border-line">
-      <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <div className="flex items-center gap-3">
-          <SealMark className="size-6 text-muted" />
-          <span className="text-sm text-muted">Sworn. AI agents sworn to their model.</span>
-        </div>
-        <div className="flex flex-wrap gap-6">
-          <Link href="/vault" className="label text-muted hover:text-fg">
-            Live vault
+      <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-8 text-sm text-faint sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <Wordmark className="text-muted" />
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <Link href="/vault" className="hover:text-fg">
+            Vault ledger
           </Link>
-          <Link href="/#how" className="label text-muted hover:text-fg">
-            How it works
-          </Link>
-          <span className="label text-faint">Solana devnet preview</span>
+          <span>Running on Solana devnet</span>
         </div>
       </div>
     </footer>
