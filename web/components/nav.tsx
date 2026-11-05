@@ -23,6 +23,9 @@ export function Nav() {
           <Link href="/create" className="hover:text-fg">
             Create
           </Link>
+          <Link href="/agents" className="hover:text-fg">
+            Agents
+          </Link>
           <Link href="/#proof" className="hidden hover:text-fg md:inline">
             What&apos;s proven
           </Link>

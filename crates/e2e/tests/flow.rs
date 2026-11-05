@@ -1123,7 +1123,7 @@ fn agents_honest_epoch() {
         executor: Some(Box::new(MockSwap { pool_usdc: h.pool_usdc, pool_base: h.pool_base, pool_auth: h.pool_auth.insecure_clone() })),
         reclaim_from: 0,
     };
-    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver::fixed(answer_tokens(100))), store: Box::new(LocalStore::new(&dir)) };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, kind: fp_agent::state::Requester::Vault, prover: Box::new(MockProver::fixed(answer_tokens(100))), store: Box::new(LocalStore::new(&dir)) };
     let mut verifier = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
 
     // Before the epoch starts there's nothing to do.
@@ -1161,7 +1161,7 @@ fn mock_prover_picks_an_allowed_answer() {
     use fp_agent::{proof::LocalStore, prover::{MockProver, ProverAgent}, Action};
     let mut h = setup();
     let dir = store_dir("pick");
-    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(MockProver::pick()), store: Box::new(LocalStore::new(&dir)) };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, kind: fp_agent::state::Requester::Vault, prover: Box::new(MockProver::pick()), store: Box::new(LocalStore::new(&dir)) };
     snapshot_epoch1(&mut h);
     assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(1)));
     let job = h.job(1);
@@ -1177,7 +1177,7 @@ fn agents_catch_forged_proof() {
     let mut h = setup();
     let dir = store_dir("forged");
     let mut keeper = Keeper { key: h.keeper.insecure_clone(), vault: h.vault, price: h.price, executor: None, reclaim_from: 0 };
-    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, prover: Box::new(ForgingProver), store: Box::new(LocalStore::new(&dir)) };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), vault: h.vault, kind: fp_agent::state::Requester::Vault, prover: Box::new(ForgingProver), store: Box::new(LocalStore::new(&dir)) };
     let mut v0 = VerifierAgent::new(h.members[0].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
     let mut v1 = VerifierAgent::new(h.members[1].insecure_clone(), h.vault, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), false);
 

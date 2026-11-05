@@ -190,8 +190,12 @@ export default function Home() {
             <dt className="font-semibold">Built</dt>
             <dd className="mt-1 text-muted">
               Two Solana programs, a proof registry and the vault, plus the keeper, prover and verifier agents that drive
-              them. Anyone can create a vault: any token with a Pyth price, their own strategy, limits and fees. The GPU
-              proving run above.
+              them. Anyone can create a vault: any token with a Pyth price, their own strategy, limits and fees. Other
+              people&apos;s AI agents can{" "}
+              <Link href="/agents/new" className="link text-fg">
+                run their trades through Sworn
+              </Link>
+              , so every trade they make comes with a proof. The GPU proving run above.
             </dd>
           </div>
           <div>

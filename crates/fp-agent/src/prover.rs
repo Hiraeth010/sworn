@@ -102,7 +102,9 @@ impl Prover for CommandProver {
 
 pub struct ProverAgent {
     pub authority: Keypair,
+    /// The requester whose jobs this agent answers (a vault or an agent account).
     pub vault: Pubkey,
+    pub kind: state::Requester,
     pub prover: Box<dyn Prover>,
     pub store: Box<dyn ProofStore>,
 }
@@ -110,8 +112,7 @@ pub struct ProverAgent {
 impl ProverAgent {
     /// If the vault's current job is posted, assigned to us (or open), and not past its deadline: prove and attest.
     pub fn tick(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
-        let v = state::vault(c, &self.vault)?;
-        let Some(idx) = state::latest_epoch_index(&v) else { return Ok(None) };
+        let Some(idx) = state::current_job(c, &self.vault, self.kind)? else { return Ok(None) };
         let job_key = state::job_pda(&self.vault, idx);
         let Ok(job) = state::job(c, &job_key) else { return Ok(None) };
         let me = self.authority.pubkey();
@@ -123,10 +124,15 @@ impl ProverAgent {
         }
         let model = state::model(c, &job.model)?;
         let prompt = &job.prompt[..job.prompt_len as usize];
-        let allowed = state::epoch(c, &state::epoch_pda(&self.vault, idx))
-            .and_then(|e| state::template(c, &e.template))
-            .map(|t| t.answer_specs().iter().map(|a| a.tokens[..a.len as usize].to_vec()).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let allowed = match self.kind {
+            state::Requester::Vault => state::epoch(c, &state::epoch_pda(&self.vault, idx))
+                .and_then(|e| state::template(c, &e.template))
+                .map(|t| t.answer_specs().iter().map(|a| a.tokens[..a.len as usize].to_vec()).collect::<Vec<_>>())
+                .unwrap_or_default(),
+            state::Requester::Agent => state::agent(c, &self.vault)
+                .map(|a| a.answers[..a.answers_len as usize].iter().map(|x| x.tokens[..x.len as usize].to_vec()).collect())
+                .unwrap_or_default(),
+        };
         let (reply, proof_bytes) = self.prover.prove(prompt, &model.end_tokens, job.max_reply as usize, &allowed)?;
         let uri = self.store.put(&proof_bytes)?;
         let sha = proof::sha256(&proof_bytes);

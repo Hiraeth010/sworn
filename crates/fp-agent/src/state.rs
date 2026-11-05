@@ -9,6 +9,45 @@ use proven_vault::state::{Epoch, Protocol, Template, Vault};
 
 pub const REG: Pubkey = proof_registry::ID;
 pub const VLT: Pubkey = proven_vault::ID;
+pub const AGT: Pubkey = agent_vault::ID;
+
+/// Who posts the jobs an agent role works on: a Sworn vault (one job per epoch) or an agent
+/// account (one job per decision). Both use the registry's ["job", requester, index] seeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Requester {
+    Vault,
+    Agent,
+}
+
+/// The index of the job the requester is working on now, if any.
+pub fn current_job(c: &dyn Chain, requester: &Pubkey, kind: Requester) -> Result<Option<u64>> {
+    Ok(match kind {
+        Requester::Vault => latest_epoch_index(&vault(c, requester)?),
+        Requester::Agent => {
+            let a = agent(c, requester)?;
+            if a.open {
+                Some(a.open_index)
+            } else if a.next_decision > 0 {
+                Some(a.next_decision - 1)
+            } else {
+                None
+            }
+        }
+    })
+}
+
+pub fn agent(c: &dyn Chain, k: &Pubkey) -> Result<agent_vault::Agent> {
+    anchor(c, k)
+}
+pub fn decision(c: &dyn Chain, k: &Pubkey) -> Result<agent_vault::Decision> {
+    anchor(c, k)
+}
+pub fn agent_config(c: &dyn Chain) -> Result<agent_vault::AgentConfig> {
+    anchor(c, &pda(&[b"agent_config"], &AGT))
+}
+pub fn decision_pda(agent: &Pubkey, index: u64) -> Pubkey {
+    pda(&[b"decision", agent.as_ref(), &index.to_le_bytes()], &AGT)
+}
 
 pub fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
     Pubkey::find_program_address(seeds, program).0

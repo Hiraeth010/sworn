@@ -177,3 +177,29 @@ pub fn timeout_challenge(job: &Pubkey, prover_authority: &Pubkey, challenger: &P
         data: proof_registry::instruction::TimeoutChallenge {}.data(),
     }
 }
+
+/// Close an agent decision that can't execute (no final proof, or the execute window passed).
+pub fn close_decision(agent: &Pubkey, index: u64, model: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::CloseDecision {
+            config: pda(&[b"agent_config"], &AGT),
+            agent: *agent,
+            decision: decision_pda(agent, index),
+            job: job_pda(agent, index),
+            model: *model,
+        }
+        .to_account_metas(None),
+        data: agent_vault::instruction::CloseDecision {}.data(),
+    }
+}
+
+/// Return a finished agent decision's job rent to its fee payer.
+pub fn close_agent_job(agent: &Pubkey, index: u64, rent_to: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::CloseJob { agent: *agent, decision: decision_pda(agent, index), job: job_pda(agent, index), rent_to: *rent_to, registry_program: REG }
+            .to_account_metas(None),
+        data: agent_vault::instruction::CloseJob {}.data(),
+    }
+}

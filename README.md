@@ -32,6 +32,16 @@ prover and verifier for **every** vault (`--all`). The v1 vaults (`devnet/devnet
 `devnet-vault2.json`) were drained before the upgrade. Each finished epoch's job account is closed and
 its rent returned to whoever paid for the snapshot.
 
+Agent vaults (`programs/agent-vault`, devnet `5hMc1QehTPwbBZ8MDnS8KMr62j7MQGSYjw16nFmmkZ5u`): for other
+people's AI agents. An agent account holds the operator's own funds, a fixed list of tokens (≤ 8) and a
+fixed table of allowed replies mapped to actions (`BUY` → spend 25% of the USDC on token 0). For each
+decision the agent writes its own prompt (any data), `request_decision` posts it to the registry and puts
+the full prompt in the log (sha256 on the decision), and `execute_decision` only works with the final
+proven job and does exactly the action its reply names; unexecuted proven trades close as SKIPPED.
+Fees: 0.001 SOL prover + 0.001 SOL protocol per decision. Design: [docs/agent-proofs.md](docs/agent-proofs.md).
+Demo: BONK Bot (`web/scripts/agent-bot.ts`, `devnet/run_demo_agent.sh`) decides every 15 minutes from the
+live Pyth price. The keeper/prover/verifier `--all` serve agents too.
+
 Website ([swornai.io](https://swornai.io), `web/`): browse vaults, see each epoch's exact prompt (rebuilt
 from on-chain history and decoded with the real Llama 4 tokenizer), create a vault from a strategy
 editor (the server tokenizes it and checks the on-chain rendering token for token), deposit and withdraw
@@ -47,6 +57,7 @@ with a wallet. `web/scripts/e2e-create.ts` runs the create + deposit path on dev
 | `tests/request_matches_spool.py` | Byte-for-byte check of fp-core's request files against FlashProve's own `spool.whole_reply` |
 | `crates/fp-agent` | Off-chain agent: **keeper** (snapshot, finalize, expire, settle, execute, void), **prover** (mock, or `--prover-cmd` that runs the GPU box script), **verifier** (mock, or real `cp_verify` with FlashProve's acceptance rule; challenges, votes, times out stuck disputes). One `Chain` trait, so it runs over RPC (`--features rpc` binary) or LiteSVM |
 | `crates/e2e` | LiteSVM end-to-end tests (12): both compiled programs, faked Pyth accounts, mock Jupiter, fees, caps, history inputs, a sub-cent token, plus the agent roles driven against them |
+| `programs/agent-vault` | Agent vaults: an AI agent's own funds, traded only on proven replies to prompts it publishes |
 | `programs/devnet-swap` | DEVNET ONLY: oracle-priced pool per test token, standing in for Jupiter |
 | `web/` | swornai.io (Next.js on Vercel): vaults, exact prompts, create-a-vault, deposits |
 | `tests/mock-jupiter` | TEST ONLY: deployed at Jupiter v6's id in LiteSVM. Honest swap, or a malicious one |

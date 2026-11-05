@@ -237,3 +237,75 @@ impl Keeper {
         }
     }
 }
+
+/// Keeps an agent account's decisions moving (all permissionless): finalize or expire its job,
+/// close a decision that can no longer execute, and return finished jobs' rent to their payer.
+/// Executing a trade is the agent's own job (it picks the route and its slippage limit).
+pub struct AgentKeeper {
+    pub key: Keypair,
+    pub agent: Pubkey,
+    pub reclaim_from: u64,
+}
+
+impl AgentKeeper {
+    pub fn tick(&mut self, c: &mut dyn Chain) -> Result<Vec<Action>> {
+        let mut done = vec![];
+        let a = state::agent(c, &self.agent)?;
+        let now = c.now();
+        if a.open {
+            let idx = a.open_index;
+            let job_key = state::job_pda(&self.agent, idx);
+            if let Ok(job) = state::job(c, &job_key) {
+                match job.status {
+                    status::ATTESTED if now >= job.challenge_end => {
+                        c.send(vec![ix::finalize(&job_key, &job.prover)], &[&self.key])?;
+                        done.push(Action::Finalize(idx));
+                    }
+                    status::POSTED if now > job.attest_deadline => {
+                        c.send(vec![ix::expire(&job_key, &job.fee_payer)], &[&self.key])?;
+                        done.push(Action::Expire(idx));
+                    }
+                    status::REJECTED | status::EXPIRED | status::VOIDED => {
+                        c.send(vec![ix::close_decision(&self.agent, idx, &job.model)], &[&self.key])?;
+                        done.push(Action::VoidStale(idx));
+                    }
+                    status::FINAL => {
+                        let cfg = state::agent_config(c)?;
+                        if now > job.challenge_end + cfg.execute_secs as i64 {
+                            c.send(vec![ix::close_decision(&self.agent, idx, &job.model)], &[&self.key])?;
+                            done.push(Action::VoidStale(idx));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Reclaim job rent for finished decisions.
+        let a = state::agent(c, &self.agent)?;
+        while self.reclaim_from < a.next_decision {
+            let idx = self.reclaim_from;
+            if a.open && idx == a.open_index {
+                break;
+            }
+            let job_key = state::job_pda(&self.agent, idx);
+            let Ok(job) = state::job(c, &job_key) else {
+                self.reclaim_from += 1;
+                continue;
+            };
+            let Ok(d) = state::decision(c, &state::decision_pda(&self.agent, idx)) else {
+                self.reclaim_from += 1;
+                continue;
+            };
+            if d.state == agent_vault::decision_state::REQUESTED || !matches!(job.status, status::FINAL | status::REJECTED | status::EXPIRED | status::VOIDED) {
+                break;
+            }
+            if let Err(e) = c.send(vec![ix::close_agent_job(&self.agent, idx, &job.fee_payer)], &[&self.key]) {
+                eprintln!("agent keeper: reclaim {idx}: {}", e.lines().next().unwrap_or(""));
+                break;
+            }
+            done.push(Action::CloseJob(idx));
+            self.reclaim_from += 1;
+        }
+        Ok(done)
+    }
+}

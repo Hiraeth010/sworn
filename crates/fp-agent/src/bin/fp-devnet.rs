@@ -478,6 +478,35 @@ fn main() {
     }
     s.note("template", &template);
 
+    // --- agent-vault config: AI agents trading their own funds on proven replies ---
+    let agt = agent_vault::ID;
+    if s.c.account(&agt).map(|x| x.executable).unwrap_or(false) {
+        let agent_config = pda(&[b"agent_config"], &agt);
+        if !s.exists(&agent_config) {
+            s.send(
+                "agent-vault init_config (0.001 SOL prover fee + 0.001 SOL protocol fee per decision)",
+                vec![Instruction {
+                    program_id: agt,
+                    accounts: agent_vault::accounts::InitConfig { admin: a, config: agent_config, model, usdc_mint, system_program: system_program::ID }.to_account_metas(None),
+                    data: agent_vault::instruction::InitConfig {
+                        p: agent_vault::ConfigParams {
+                            treasury: treasury.pubkey(),
+                            prover: prover.pubkey(),
+                            job_fee_lamports: 1_000_000,
+                            decision_fee_lamports: 1_000_000,
+                            attest_secs: 600,
+                            execute_secs: 600,
+                        },
+                    }
+                    .data(),
+                }],
+                &[],
+            );
+        }
+        s.note("agent_vault", &agt);
+        s.note("agent_config", &agent_config);
+    }
+
     // --- admin deposits 100 test USDC into the flagship ---
     let user_usdc = ata(&a, &usdc_mint);
     let user_shares = ata(&a, &share_mint);

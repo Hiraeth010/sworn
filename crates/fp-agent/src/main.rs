@@ -5,7 +5,7 @@
 //!   fp-agent verifier --rpc URL --keypair FILE (--vault PUBKEY | --all) --store DIR (--mock | --cp-verify BIN --config DIR --ivk DIR [--wsl DISTRO]) [--challenge]
 //!
 //! Common: --interval SECS (default 10), --once.
-//! --all: every vault of the proven-vault program, re-listed each minute.
+//! --all: every vault of the proven-vault program and every agent account of agent-vault, re-listed each minute.
 //! --price: the vault's Pyth account (default: the sponsored feed account for its feed id).
 //! --mock-answer takes the answer's token ids, comma-separated (end token is appended).
 //! --mock-pick: answer with one of the vault's own allowed answers (devnet, no GPU).
@@ -80,9 +80,13 @@ impl Args {
 type Tick = Box<dyn FnMut(&mut dyn Chain) -> fp_agent::Result<Vec<Action>>>;
 
 /// One role's agent for one vault.
-fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_agent::Result<Tick> {
+fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey, kind: state::Requester) -> fp_agent::Result<Tick> {
     let store = || Box::new(LocalStore::new(PathBuf::from(a.get("--store"))));
     Ok(match a.role.as_str() {
+        "keeper" if kind == state::Requester::Agent => {
+            let mut k = fp_agent::keeper::AgentKeeper { key, agent: vault, reclaim_from: 0 };
+            Box::new(move |c| k.tick(c))
+        }
         "keeper" => {
             let price = match a.flags.get("--price") {
                 Some(p) => Pubkey::from_str(p).map_err(|e| e.to_string())?,
@@ -110,7 +114,7 @@ fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_age
             let real = (a.flags.contains_key("--remote") || !a.prover_cmd.is_empty()) && a.flags.get("--uri-scheme").map(String::as_str) != Some("local");
             let scheme = if real { "sworn" } else { "local" };
             let store = Box::new(LocalStore::with_scheme(PathBuf::from(a.get("--store")), scheme));
-            let mut p = prover::ProverAgent { authority: key, vault, prover: p, store };
+            let mut p = prover::ProverAgent { authority: key, vault, kind, prover: p, store };
             Box::new(move |c| Ok(p.tick(c)?.into_iter().collect()))
         }
         "verifier" => {
@@ -127,6 +131,7 @@ fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_age
                 })
             };
             let mut v = verifier::VerifierAgent::new(key, vault, v, store(), a.has("--challenge"));
+            v.kind = kind;
             Box::new(move |c| Ok(v.tick(c)?.into_iter().collect()))
         }
         _ => usage(),
@@ -135,18 +140,17 @@ fn make_agent(a: &Args, chain: &RpcChain, key: Keypair, vault: Pubkey) -> fp_age
 
 /// Every (v2-sized) Vault account of the proven-vault program. Sent as plain JSON: the devnet RPC
 /// rejects the extra fields solana-client adds to getProgramAccounts.
-fn list_vaults(chain: &RpcChain) -> fp_agent::Result<Vec<Pubkey>> {
+fn list_accounts(chain: &RpcChain, program: &Pubkey, disc: &[u8], size: usize) -> fp_agent::Result<Vec<Pubkey>> {
     use solana_client::rpc_request::RpcRequest;
     use solana_sdk::bs58;
-    let size = 8 + <proven_vault::state::Vault as anchor_lang::Space>::INIT_SPACE;
     let params = serde_json::json!([
-        proven_vault::ID.to_string(),
+        program.to_string(),
         {
             "encoding": "base64",
             "dataSlice": { "offset": 0, "length": 0 },
             "filters": [
                 { "dataSize": size },
-                { "memcmp": { "offset": 0, "bytes": bs58::encode(proven_vault::state::Vault::DISCRIMINATOR).into_string() } }
+                { "memcmp": { "offset": 0, "bytes": bs58::encode(disc).into_string() } }
             ]
         }
     ]);
@@ -192,28 +196,34 @@ fn main() {
     let mut listed = Instant::now() - Duration::from_secs(3600);
     if !all {
         let vault = a.pubkey("--vault");
-        agents.insert(vault, make_agent(&a, &chain, key(), vault).unwrap_or_else(|e| panic!("{e}")));
+        agents.insert(vault, make_agent(&a, &chain, key(), vault, state::Requester::Vault).unwrap_or_else(|e| panic!("{e}")));
     }
 
     loop {
         if all && listed.elapsed() >= Duration::from_secs(60) {
             listed = Instant::now();
-            match list_vaults(&chain) {
-                Ok(vs) => {
-                    for v in vs {
-                        if agents.contains_key(&v) {
-                            continue;
-                        }
-                        match make_agent(&a, &chain, key(), v) {
-                            Ok(t) => {
-                                println!("{}: now running vault {v}", a.role);
-                                agents.insert(v, t);
+            let lists = [
+                (state::Requester::Vault, "vault", list_accounts(&chain, &proven_vault::ID, proven_vault::state::Vault::DISCRIMINATOR, 8 + <proven_vault::state::Vault as anchor_lang::Space>::INIT_SPACE)),
+                (state::Requester::Agent, "agent", list_accounts(&chain, &agent_vault::ID, agent_vault::Agent::DISCRIMINATOR, 8 + <agent_vault::Agent as anchor_lang::Space>::INIT_SPACE)),
+            ];
+            for (kind, what, list) in lists {
+                match list {
+                    Ok(vs) => {
+                        for v in vs {
+                            if agents.contains_key(&v) {
+                                continue;
                             }
-                            Err(e) => eprintln!("{}: skip vault {v}: {e}", a.role),
+                            match make_agent(&a, &chain, key(), v, kind) {
+                                Ok(t) => {
+                                    println!("{}: now running {what} {v}", a.role);
+                                    agents.insert(v, t);
+                                }
+                                Err(e) => eprintln!("{}: skip {what} {v}: {e}", a.role),
+                            }
                         }
                     }
+                    Err(e) => eprintln!("{}: list {what}s: {e}", a.role),
                 }
-                Err(e) => eprintln!("{}: list vaults: {e}", a.role),
             }
         }
         for (v, tick) in agents.iter_mut() {

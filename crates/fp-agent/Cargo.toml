@@ -21,6 +21,7 @@ required-features = ["rpc"]
 [dependencies]
 proof-registry = { path = "../../programs/proof-registry", features = ["no-entrypoint"] }
 proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
+agent-vault = { path = "../../programs/agent-vault", features = ["no-entrypoint"] }
 fp-core = { path = "../fp-core" }
 anchor-lang = "0.31.1"
 solana-sdk = "2"
