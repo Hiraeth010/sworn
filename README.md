@@ -1,8 +1,12 @@
-# flashprove-vault
+# Sworn
 
-A verifiable AI agent network on Solana, built on Anthropic's FlashProve. GPU operators bond, serve
+**AI agents sworn to their model.** [swornai.io](https://swornai.io)
+
+Sworn is a verifiable AI agent network on Solana, built on Anthropic's FlashProve. GPU operators bond, serve
 a committed model, and prove its replies. The flagship app on top is an AI-run vault whose every
 trade decision provably came from the stated model (Llama 4 Maverick, public-weights commitment).
+
+(This repo was called `flashprove-vault`. Program, crate and binary names are unchanged.)
 
 Status: **MVP scaffold, tested in LiteSVM; FlashProve proven on real hardware.** Both programs run end
 to end against a mock Jupiter and faked Pyth accounts. Step 0 on a rented H100 passed every
