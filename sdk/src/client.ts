@@ -25,6 +25,8 @@ import {
   decodeAgent,
   decodeDecision,
   decodeJob,
+  decodeModel,
+  modelDiscriminator,
   hold as holdAction,
   matchReply,
   pdas,
@@ -34,6 +36,7 @@ import {
   type DecisionInfo,
   type JobInfo,
   type JobStatus,
+  type ModelInfo,
 } from "./accounts.js";
 import { DEVNET, type Network, type TokenInfo } from "./networks.js";
 
@@ -135,6 +138,18 @@ export class Sworn {
     return acc ? decodeJob(k, acc.data) : null;
   }
 
+  /** Every model in the proof registry. Agents and vaults can pick any active one. */
+  async listModels(): Promise<ModelInfo[]> {
+    const disc = anchor.utils.bytes.bs58.encode(modelDiscriminator());
+    const raw = await this.connection.getProgramAccounts(this.network.registryProgram, { filters: [{ memcmp: { offset: 0, bytes: disc } }] });
+    return raw.map((r) => decodeModel(r.pubkey, r.account.data)).sort((a, b) => Number(b.active) - Number(a.active));
+  }
+
+  /** The default model new agents get when you don't pick one. */
+  async defaultModel(): Promise<PublicKey> {
+    return (await this.agentConfig()).model;
+  }
+
   /** Token balances of the agent: USDC and each token slot, in base units. */
   async balances(agent: AgentInfo): Promise<{ usdc: bigint; tokens: bigint[] }> {
     const accs = await this.connection.getMultipleAccountsInfo([agent.usdcHold, ...agent.holds]);
@@ -214,8 +229,10 @@ export class Sworn {
    */
   async createAgent(
     operator: Signer,
-    p: { name: string; tokens: (PublicKey | string)[]; replies: ReplySpec[] },
+    p: { name: string; tokens: (PublicKey | string)[]; replies: ReplySpec[]; model?: PublicKey | string },
   ): Promise<{ agent: PublicKey; signatures: string[] }> {
+    // The model is fixed for the agent's life. Any active model from listModels(); default otherwise.
+    const model = p.model ? new PublicKey(p.model) : await this.defaultModel();
     if (p.tokens.length > 8) throw new SwornError("at most 8 tokens");
     if (p.replies.length < 1 || p.replies.length > 32) throw new SwornError("1 to 32 replies");
     for (const r of p.replies) {
@@ -239,6 +256,7 @@ export class Sworn {
         usdcMint: this.network.usdcMint,
         usdcHold: this.pda.hold(agent, this.network.usdcMint),
         prompt: this.pda.prompt(agent),
+        model,
         tokenProgram: TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
         rent: SYSVAR_RENT_PUBKEY,
@@ -328,7 +346,7 @@ export class Sworn {
         agent: a.address,
         prompt: this.pda.prompt(a.address),
         decision: this.pda.decision(a.address, index),
-        model: cfg.model,
+        model: a.model,
         job: this.pda.job(a.address, index),
         treasury: cfg.treasury,
         registryProgram: this.network.registryProgram,
@@ -395,12 +413,11 @@ export class Sworn {
     const a = agent instanceof PublicKey || typeof agent === "string" ? await this.getAgent(agent) : agent;
     const job = await this.getJob(a.address, index);
     if (!job) throw new SwornError(`decision ${index}: no job (already done?)`);
-    const cfg = await this.agentConfig();
     if (job.status !== "final") {
       if (!DONE.includes(job.status)) throw new SwornError(`decision ${index}: proof is ${job.status}, not final yet`);
       const ix = await this.program.methods
         .closeDecision()
-        .accountsStrict({ config: this.pda.config(), agent: a.address, decision: this.pda.decision(a.address, index), job: job.address, model: cfg.model })
+        .accountsStrict({ config: this.pda.config(), agent: a.address, decision: this.pda.decision(a.address, index), job: job.address, model: a.model })
         .instruction();
       const signature = (await this.send(operator, [new Transaction().add(ix)]))[0];
       this.log(`decision ${index}: no final proof (${job.status}); closed`);
@@ -452,7 +469,7 @@ export class Sworn {
         agent: a.address,
         decision: this.pda.decision(a.address, index),
         job: job.address,
-        model: cfg.model,
+        model: a.model,
         source,
         dest,
         swapProgram: this.network.swapProgram,

@@ -22,6 +22,8 @@ export type CreateParams = {
   maxNavUsd: number;
   priceDecimals: number;
   priceStep: number;
+  /** proof-registry Model address; the protocol default if omitted. */
+  model?: string;
 };
 
 export type BuiltTemplate = { template: number[]; answers: { tokens: number[]; pct: number }[]; maxReply: number };
@@ -45,6 +47,8 @@ export async function buildCreateVault(conn: Connection, creator: PublicKey, p: 
   const proto: any = await (prog.account as any).protocol.fetch(protocol);
   const shareMint = pdas.shares(vault);
   const template = pdas.template(vault, TEMPLATE_VERSION);
+  // The model the vault decides with (protocol default unless the creator picked another).
+  const model: PublicKey = p.model ? new PublicKey(p.model) : proto.model;
 
   const params = {
     name: name32(p.name),
@@ -73,7 +77,8 @@ export async function buildCreateVault(conn: Connection, creator: PublicKey, p: 
       creator,
       protocol,
       vault,
-      digits: proto.digits,
+      model,
+      digits: pdas.digits(model),
       usdcMint: proto.usdcMint,
       baseMint: new PublicKey(p.token.mint),
       mintAuth: pdas.mintAuth(vault),

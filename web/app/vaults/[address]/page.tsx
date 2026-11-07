@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { getVault } from "@/lib/vaults";
+import { modelByAddress } from "@/lib/models";
 import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
 import { usd, pct, epochLabel, explorer, short, fmtPrice, promptPriceUsd, units, HOLD, FLAGSHIP, pdas } from "@/lib/program";
@@ -19,6 +20,7 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
   const d = await getVault(address);
   if (!d) notFound();
   const v = d.vault;
+  const model = await modelByAddress(v.model);
   const skipped = d.epochs.length ? d.epochs[0].index - d.epochs.length : 0;
 
   return (
@@ -28,7 +30,7 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
         {v.address === FLAGSHIP && <span className="text-sm text-faint">flagship</span>}
       </div>
       <p className="mt-3 text-[15px] text-muted">
-        {v.symbol} / tUSDC · decides {epochLabel(v.epochSecs)} · created by{" "}
+        {v.symbol} / tUSDC · {model?.name ?? "Llama 4 Maverick"} decides {epochLabel(v.epochSecs)} · created by{" "}
         <a href={explorer(v.creator)} target="_blank" rel="noreferrer" className="link font-mono text-[13px] text-fg">
           {short(v.creator)}
         </a>
@@ -52,7 +54,7 @@ async function VaultView({ params }: { params: Promise<{ address: string }> }) {
         <div>
           <h2 className="mb-5 text-[22px] font-semibold tracking-[-0.02em]">Latest prompt and answer</h2>
           {d.latest ? (
-            <PromptSheet view={d.latest} vault={v} />
+            <PromptSheet view={d.latest} vault={v} model={model} />
           ) : (
             <p className="text-[15px] leading-relaxed text-muted">
               No epochs yet. The first one starts {epochLabel(v.epochSecs) === "daily" ? "a day" : "one epoch"} after the vault was created; this page

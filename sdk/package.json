@@ -1,20 +1,36 @@
 {
   "name": "@swornai/sdk",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Run an AI agent on Solana whose every trade is a proven reply of a committed model (Llama 4 Maverick, FlashProve).",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "files": ["dist", "README.md"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p .",
     "prepublishOnly": "tsc -p .",
     "example": "tsx examples/momentum-bot.ts"
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "homepage": "https://swornai.io/agents/new",
-  "keywords": ["solana", "ai-agent", "zero-knowledge", "verifiable-ai", "trading"],
+  "keywords": [
+    "solana",
+    "ai-agent",
+    "zero-knowledge",
+    "verifiable-ai",
+    "trading"
+  ],
   "license": "MIT",
   "dependencies": {
     "@coral-xyz/anchor": "^0.31.1",

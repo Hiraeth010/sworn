@@ -42,6 +42,8 @@ const big = (x: BNish) => BigInt(x.toString());
 export type AgentAnswer = { tokens: number[]; kind: number; slot: number; pct: number };
 export type AgentAccount = {
   address: string;
+  /** proof-registry Model the agent decides with. */
+  model: string;
   operator: string;
   id: bigint;
   name: string;
@@ -63,6 +65,7 @@ export function decodeAgent(address: string, data: Uint8Array): AgentAccount {
   const n = a.n_mints as number;
   return {
     address,
+    model: a.model ? a.model.toBase58() : "",
     operator: a.operator.toBase58(),
     id: big(a.id),
     name: Buffer.from(a.name).toString("utf8").replace(/\0+$/, ""),
@@ -173,9 +176,11 @@ function name32(s: string): number[] {
 export async function buildCreateAgent(
   conn: Connection,
   operator: PublicKey,
-  p: { name: string; mints: string[]; maxReply: number; answers: { tokens: number[]; kind: number; slot: number; pct: number }[] },
+  p: { name: string; mints: string[]; maxReply: number; answers: { tokens: number[]; kind: number; slot: number; pct: number }[]; model?: string },
 ) {
   const prog = program(conn);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const model: PublicKey = p.model ? new PublicKey(p.model) : ((await (prog.account as any).agentConfig.fetch(agentPdas.config())).model as PublicKey);
   const id = BigInt(Date.now());
   const agent = agentPdas.agent(operator, id);
   const create = await prog.methods
@@ -187,6 +192,7 @@ export async function buildCreateAgent(
       usdcMint: USDC_MINT,
       usdcHold: agentPdas.hold(agent, USDC_MINT),
       prompt: agentPdas.prompt(agent),
+      model,
       tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId,
       rent: SYSVAR_RENT_PUBKEY,
@@ -237,7 +243,7 @@ export async function buildRequestDecision(conn: Connection, operator: PublicKey
       agent: a,
       prompt: agentPdas.prompt(a),
       decision: agentPdas.decision(a, idx),
-      model: cfg.model,
+      model: new PublicKey(agent.model),
       job: agentPdas.job(a, idx),
       treasury: cfg.treasury,
       registryProgram: REGISTRY_PROGRAM,
@@ -264,8 +270,6 @@ export async function buildExecuteDecision(
 ) {
   const prog = program(conn);
   const a = new PublicKey(agent.address);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const cfg: any = await (prog.account as any).agentConfig.fetch(agentPdas.config());
   const slotHold = new PublicKey(agent.holds[action.slot] ?? agent.usdcHold);
   const buy = action.kind === KIND.BUY;
   const source = buy ? new PublicKey(agent.usdcHold) : slotHold;
@@ -297,7 +301,7 @@ export async function buildExecuteDecision(
       agent: a,
       decision: agentPdas.decision(a, index),
       job: agentPdas.job(a, index),
-      model: cfg.model,
+      model: new PublicKey(agent.model),
       source,
       dest,
       swapProgram: DEVNET_SWAP,

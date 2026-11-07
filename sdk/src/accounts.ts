@@ -54,6 +54,8 @@ export type Reply = { tokens: number[]; action: Action };
 
 export type AgentInfo = {
   address: PublicKey;
+  /** The committed model (proof-registry Model account) every decision is proven against. */
+  model: PublicKey;
   operator: PublicKey;
   id: bigint;
   name: string;
@@ -79,6 +81,7 @@ export function decodeAgent(address: PublicKey, data: Uint8Array): AgentInfo {
   const n = a.n_mints as number;
   return {
     address,
+    model: a.model,
     operator: a.operator,
     id: big(a.id),
     name: Buffer.from(a.name).toString("utf8").replace(/\0+$/, ""),
@@ -192,3 +195,35 @@ export function readPythPrice(data: Uint8Array): { pico: bigint; publishTime: nu
   const shift = expo + 12;
   return { pico: shift >= 0 ? price * 10n ** BigInt(shift) : price / 10n ** BigInt(-shift), publishTime };
 }
+
+export type ModelInfo = {
+  address: PublicKey;
+  /** Hex commitment ID: identifies the exact weights and FlashProve settings. */
+  commitmentId: string;
+  /** A known name for the commitment, if any (e.g. "Llama 4 Maverick"). */
+  name: string;
+  flashproveVersion: string;
+  active: boolean;
+  endTokens: number[];
+};
+
+const registryCoder = new BorshAccountsCoder(registryIdl);
+export const KNOWN_MODELS: Record<string, string> = {
+  c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46: "Llama 4 Maverick",
+};
+
+export function decodeModel(address: PublicKey, data: Uint8Array): ModelInfo {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const m: any = registryCoder.decode("Model", Buffer.from(data));
+  const commitmentId = Buffer.from(m.commitment_id).toString("hex");
+  return {
+    address,
+    commitmentId,
+    name: KNOWN_MODELS[commitmentId] ?? `Model ${commitmentId.slice(0, 8)}`,
+    flashproveVersion: Buffer.from(m.flashprove_version).toString("utf8").replace(/\0+$/, ""),
+    active: m.active,
+    endTokens: (m.end_tokens as number[]).filter((t) => t !== 0),
+  };
+}
+
+export const modelDiscriminator = () => Buffer.from(registryCoder.accountDiscriminator("Model"));

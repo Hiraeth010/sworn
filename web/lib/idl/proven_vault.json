@@ -113,10 +113,7 @@
           }
         },
         {
-          "name": "model",
-          "relations": [
-            "protocol"
-          ]
+          "name": "model"
         },
         {
           "name": "digits",
@@ -380,7 +377,7 @@
         },
         {
           "name": "jupiter_program",
-          "address": "4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW"
+          "address": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
         },
         {
           "name": "token_program",
@@ -436,10 +433,7 @@
         },
         {
           "name": "digits",
-          "writable": true,
-          "relations": [
-            "protocol"
-          ]
+          "writable": true
         }
       ],
       "args": []
@@ -608,10 +602,33 @@
           }
         },
         {
-          "name": "digits",
-          "relations": [
-            "protocol"
+          "name": "model",
+          "docs": [
+            "The committed model the vault decides with (any active registry model that has a digit",
+            "table), and that table."
           ]
+        },
+        {
+          "name": "digits",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  103,
+                  105,
+                  116,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "model"
+              }
+            ]
+          }
         },
         {
           "name": "usdc_mint",
@@ -997,6 +1014,26 @@
           "signer": true
         },
         {
+          "name": "protocol",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  116,
+                  111,
+                  99,
+                  111,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
           "name": "vault",
           "writable": true
         },
@@ -1370,10 +1407,7 @@
         },
         {
           "name": "digits",
-          "writable": true,
-          "relations": [
-            "protocol"
-          ]
+          "writable": true
         }
       ],
       "args": [
@@ -2290,7 +2324,7 @@
           {
             "name": "model",
             "docs": [
-              "proof-registry Model new vaults use, and its shared digit table."
+              "Default proof-registry Model (and its digit table). Creators may pick any active model."
             ],
             "type": "pubkey"
           },

@@ -71,7 +71,10 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 
 const input = "w-full rounded border border-line-strong bg-transparent px-3 py-2 text-[15px] outline-none focus:border-fg";
 
-export function CreateForm() {
+export type ModelOption = { address: string; name: string; commitmentId: string };
+
+export function CreateForm({ models }: { models: ModelOption[] }) {
+  const [model, setModel] = useState(models[0]?.address ?? "");
   const { connection } = useConnection();
   const { publicKey, signAllTransactions } = useWallet();
   const [tokenSym, setTokenSym] = useState(TOKENS[0].symbol);
@@ -175,6 +178,7 @@ export function CreateForm() {
           maxNavUsd: cap === "" ? 0 : n(cap),
           priceDecimals: token.price_decimals,
           priceStep: token.price_step,
+          model: model || undefined,
         },
         check,
       );
@@ -212,6 +216,15 @@ export function CreateForm() {
           <h2 className="text-[20px] font-semibold tracking-[-0.02em]">1. The basics</h2>
           <Field label="Name" hint="up to 32 characters">
             <input className={input} maxLength={32} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Slow and steady SOL" />
+          </Field>
+          <Field label="Model" hint="the committed model that decides; fixed for the vault's life">
+            <select className={`${input} bg-bg`} value={model} onChange={(e) => setModel(e.target.value)} disabled={models.length < 2}>
+              {models.map((m) => (
+                <option key={m.address} value={m.address}>
+                  {m.name} · {m.commitmentId.slice(0, 8)}…
+                </option>
+              ))}
+            </select>
           </Field>
           <div className="grid gap-5 sm:grid-cols-2">
             <Field label="Token" hint="against tUSDC">

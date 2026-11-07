@@ -41,7 +41,8 @@ export function Turns({ turns, answer }: { turns: PromptView["turns"]; answer?: 
 }
 
 /** The exact prompt a vault sent the model for one epoch, the answer, and what backs it. */
-export function PromptSheet({ view, vault }: { view: PromptView; vault: VaultSummary }) {
+export function PromptSheet({ view, vault, model }: { view: PromptView; vault: VaultSummary; model?: { name: string; commitmentId: string } | null }) {
+  const m = model ?? { name: "Llama 4 Maverick", commitmentId: MODEL_COMMITMENT };
   const e = view.epoch;
   const proven = e.state !== "proving";
   const trade =
@@ -60,9 +61,9 @@ export function PromptSheet({ view, vault }: { view: PromptView; vault: VaultSum
           vault&apos;s balances.
         </p>
         <p>
-          Model: Llama 4 Maverick, weights commitment{" "}
+          Model: {m.name}, weights commitment{" "}
           <span className="font-mono text-xs text-fg">
-            {MODEL_COMMITMENT.slice(0, 10)}…{MODEL_COMMITMENT.slice(-6)}
+            {m.commitmentId.slice(0, 10)}…{m.commitmentId.slice(-6)}
           </span>
           . {!proven
             ? "Waiting for the proof. "

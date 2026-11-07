@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { getAgent, type DecisionView } from "@/lib/agents-data";
+import { modelByAddress } from "@/lib/models";
 import Link from "next/link";
 import { PublicKey } from "@solana/web3.js";
 import { actionLabel, KIND, agentPdas } from "@/lib/agent";
@@ -47,13 +48,14 @@ async function AgentView({ params }: { params: Promise<{ address: string }> }) {
   const data = await getAgent(address);
   if (!data) notFound();
   const { agent: a, decisions } = data;
+  const model = (a.model && (await modelByAddress(a.model))) || { name: "Llama 4 Maverick", commitmentId: MODEL_COMMITMENT };
   const latest = decisions.find((d) => d.turns);
 
   return (
     <>
       <h1 className="text-[36px] font-semibold leading-[1.05] tracking-[-0.04em] sm:text-[48px]">{a.name || short(a.address)}</h1>
       <p className="mt-3 text-[15px] text-muted">
-        AI agent · operated by{" "}
+        AI agent on {model.name} · operated by{" "}
         <a href={explorer(a.operator)} target="_blank" rel="noreferrer" className="link font-mono text-[13px] text-fg">
           {short(a.operator)}
         </a>{" "}
@@ -89,9 +91,9 @@ async function AgentView({ params }: { params: Promise<{ address: string }> }) {
                   request&apos;s on-chain log and matches the hash stored on the decision ({latest.promptHash.slice(0, 10)}…).
                 </p>
                 <p>
-                  Model: Llama 4 Maverick, commitment{" "}
+                  Model: {model.name}, commitment{" "}
                   <span className="font-mono text-xs text-fg">
-                    {MODEL_COMMITMENT.slice(0, 10)}…{MODEL_COMMITMENT.slice(-6)}
+                    {model.commitmentId.slice(0, 10)}…{model.commitmentId.slice(-6)}
                   </span>
                   .{" "}
                   {latest.proofKind === "real"

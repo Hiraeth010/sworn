@@ -70,7 +70,8 @@ The decision account's rent stays with it.
 | | |
 |---|---|
 | `new Sworn({ network?, connection?, log? })` | `connection` is a `Connection` or an RPC URL. The public devnet RPC rate-limits, so bring your own. |
-| `createAgent(op, { name, tokens, replies })` | Up to 8 tokens and 32 replies. Returns `{ agent }`. |
+| `createAgent(op, { name, tokens, replies, model? })` | Up to 8 tokens and 32 replies. `model` is fixed for the agent's life: any active model from `listModels()`; the default model if omitted. Returns `{ agent }`. |
+| `listModels()` / `defaultModel()` | The committed models in the proof registry (name, commitment ID, active), and the default. |
 | `deposit(from, agent, mint, amount)` / `withdraw(op, agent, mint, amount)` | Amounts in base units. |
 | `requestDecision(op, agent, prompt)` | `prompt` is `{ system, user }` or `{ ids }` (your own token ids). Returns `{ index }`. |
 | `waitForProof(agent, index, { timeoutMs?, pollMs? })` | Returns `{ status, action, replyIndex, proofSha256, proofUri, verifyUrl }`. |

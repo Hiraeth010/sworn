@@ -141,7 +141,7 @@ export default {
         {
           "name": "model",
           "relations": [
-            "config"
+            "agent"
           ]
         }
       ],
@@ -149,9 +149,6 @@ export default {
     },
     {
       "name": "close_job",
-      "docs": [
-        "Return a finished decision's job rent to whoever paid it. Permissionless."
-      ],
       "discriminator": [
         90,
         100,
@@ -317,6 +314,12 @@ export default {
           }
         },
         {
+          "name": "model",
+          "docs": [
+            "The committed model this agent decides with: any active model in the proof registry."
+          ]
+        },
+        {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         },
@@ -427,7 +430,7 @@ export default {
         {
           "name": "model",
           "relations": [
-            "config"
+            "agent"
           ]
         },
         {
@@ -440,7 +443,7 @@ export default {
         },
         {
           "name": "swap_program",
-          "address": "4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW"
+          "address": "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
         },
         {
           "name": "token_program",
@@ -522,6 +525,64 @@ export default {
           }
         }
       ]
+    },
+    {
+      "name": "migrate_agent",
+      "docs": [
+        "Return a finished decision's job rent to whoever paid it. Permissionless.",
+        "One-time upgrade of an agent created before agents chose their model: grows the account by",
+        "the `model` field and sets it to the config's default model. Anyone may pay for it."
+      ],
+      "discriminator": [
+        102,
+        150,
+        249,
+        223,
+        92,
+        169,
+        131,
+        39
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  103,
+                  101,
+                  110,
+                  116,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "agent",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
     },
     {
       "name": "request_decision",
@@ -615,7 +676,7 @@ export default {
         {
           "name": "model",
           "relations": [
-            "config"
+            "agent"
           ]
         },
         {
@@ -1013,6 +1074,11 @@ export default {
       "code": 6015,
       "name": "NotClosable",
       "msg": "decision can't be closed yet"
+    },
+    {
+      "code": 6016,
+      "name": "ModelInactive",
+      "msg": "model is not an active model in the proof registry"
     }
   ],
   "types": [
@@ -1119,6 +1185,13 @@ export default {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "model",
+            "docs": [
+              "proof-registry Model every decision of this agent is proved against (chosen at creation)."
+            ],
+            "type": "pubkey"
           }
         ]
       }
@@ -1175,7 +1248,8 @@ export default {
           {
             "name": "model",
             "docs": [
-              "The committed model every agent decision is proved against, and the prover assigned to jobs."
+              "Default model (agents created before per-agent models are migrated to it), and the prover",
+              "assigned to jobs (Pubkey::default = any bonded prover)."
             ],
             "type": "pubkey"
           },
