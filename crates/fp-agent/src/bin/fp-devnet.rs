@@ -140,6 +140,21 @@ impl S {
     }
 }
 
+/// Agents still in the layout from before per-agent models (32 bytes shorter). Plain-JSON
+/// getProgramAccounts: the devnet RPC rejects the extra fields solana-client adds.
+fn old_layout_agents(c: &RpcChain) -> Vec<Pubkey> {
+    use solana_client::rpc_request::RpcRequest;
+    use solana_sdk::bs58;
+    let size = 8 + <agent_vault::Agent as anchor_lang::Space>::INIT_SPACE - 32;
+    let params = serde_json::json!([
+        agent_vault::ID.to_string(),
+        { "encoding": "base64", "dataSlice": { "offset": 0, "length": 0 },
+          "filters": [ { "dataSize": size }, { "memcmp": { "offset": 0, "bytes": bs58::encode(<agent_vault::Agent as anchor_lang::Discriminator>::DISCRIMINATOR).into_string() } } ] }
+    ]);
+    let res: serde_json::Value = c.client.send(RpcRequest::GetProgramAccounts, params).expect("getProgramAccounts");
+    res.as_array().expect("list").iter().filter_map(|a| a["pubkey"].as_str()?.parse().ok()).collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
@@ -191,8 +206,30 @@ fn main() {
         println!("{}: vault jobs and agent jobs now assigned to {}", args[1], if open { "any bonded prover".to_string() } else { ours.to_string() });
         return;
     }
+    if args.get(1).map(String::as_str) == Some("migrate-agents") {
+        // After the agent-vault upgrade that gave each agent its own model: grow every old agent
+        // and set its model to the config's default.
+        let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
+        let admin = read_keypair_file(flag("--keypair").expect("--keypair")).expect("keypair");
+        let mut c = RpcChain::new(&rpc);
+        let old = old_layout_agents(&c);
+        println!("{} agent(s) in the old layout", old.len());
+        for agent in old {
+            let ix = Instruction {
+                program_id: agent_vault::ID,
+                accounts: agent_vault::accounts::MigrateAgent { payer: admin.pubkey(), config: pda(&[b"agent_config"], &agent_vault::ID), agent, system_program: system_program::ID }
+                    .to_account_metas(None),
+                data: agent_vault::instruction::MigrateAgent {}.data(),
+            };
+            match c.send(vec![ix], &[&admin]) {
+                Ok(()) => println!("  migrated {agent}"),
+                Err(e) => println!("  FAILED {agent}: {e}"),
+            }
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) != Some("setup") {
-        eprintln!("usage: fp-devnet (setup | open-proving | close-proving) --rpc URL --keypair FILE [--state devnet/devnet.json]");
+        eprintln!("usage: fp-devnet (setup | open-proving | close-proving | migrate-agents) --rpc URL --keypair FILE [--state devnet/devnet.json]");
         std::process::exit(2);
     }
     let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
@@ -445,6 +482,7 @@ fn main() {
                     creator: a,
                     protocol,
                     vault,
+                    model,
                     digits,
                     usdc_mint,
                     base_mint: tsol,

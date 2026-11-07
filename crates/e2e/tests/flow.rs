@@ -107,6 +107,8 @@ struct Opts {
     price_step: u64,
     /// Initial Pyth price (in `expo`).
     price: i64,
+    /// Register a second model (with its own digit table) and create the vault on it.
+    second_model: bool,
 }
 
 impl Default for Opts {
@@ -123,6 +125,7 @@ impl Default for Opts {
             price_decimals: 2,
             price_step: 50,
             price: PX,
+            second_model: false,
         }
     }
 }
@@ -580,6 +583,54 @@ fn setup_with(o: Opts) -> H {
     let e = edit_digits(&h);
     h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::FreezeDigits {}.data() }], &[&admin]);
 
+    // A second committed model (say, a fine-tune), with its own digit table: the vault picks it.
+    if o.second_model {
+        let cid = [7u8; 32];
+        let model_b = pda(&[b"model", &cid], &REG);
+        let mut version = [0u8; 16];
+        version[..6].copy_from_slice(b"0.16.0");
+        h.ok(
+            vec![Instruction {
+                program_id: REG,
+                accounts: proof_registry::accounts::RegisterModel { admin: admin.pubkey(), config, model: model_b, system_program: system_program::ID }
+                    .to_account_metas(None),
+                data: proof_registry::instruction::RegisterModel {
+                    a: proof_registry::ModelArgs {
+                        commitment_id: cid,
+                        config_hash: [4; 32],
+                        ivk_key_hash: [5; 32],
+                        weights_manifest_hash: [6; 32],
+                        flashprove_version: version,
+                        window: 1024,
+                        policy: proof_registry::POLICY_EXACT,
+                        end_tokens: [EOT, 0, 0, 0],
+                        files_uri: [b'g'; 64],
+                    },
+                }
+                .data(),
+            }],
+            &[&admin],
+        );
+        h.model = model_b;
+        h.digits = pda(&[b"digits", model_b.as_ref()], &VLT);
+        h.ok(
+            vec![Instruction {
+                program_id: VLT,
+                accounts: proven_vault::accounts::CreateDigits { admin: admin.pubkey(), protocol, model: h.model, digits: h.digits, system_program: system_program::ID }
+                    .to_account_metas(None),
+                data: proven_vault::instruction::CreateDigits {}.data(),
+            }],
+            &[&admin],
+        );
+        for (i, chunk) in digits().chunks(250).enumerate() {
+            let data = proven_vault::instruction::WriteDigits { offset: (i * 250) as u16, tokens: chunk.to_vec(), dot_token: DOT }.data();
+            let e = edit_digits(&h);
+            h.ok(vec![Instruction { program_id: VLT, accounts: e, data }], &[&admin]);
+        }
+        let e = edit_digits(&h);
+        h.ok(vec![Instruction { program_id: VLT, accounts: e, data: proven_vault::instruction::FreezeDigits {}.data() }], &[&admin]);
+    }
+
     // --- a creator's vault ---
     let creator = h.creator.insecure_clone();
     let vault_id = 1u64;
@@ -618,6 +669,7 @@ fn setup_with(o: Opts) -> H {
             creator: h.creator.pubkey(),
             protocol,
             vault: h.vault,
+            model: h.model,
             digits: h.digits,
             usdc_mint: h.usdc_mint,
             base_mint: h.base_mint,
@@ -1224,4 +1276,19 @@ fn agents_catch_forged_proof() {
     h.fails_with(vec![direct], &[&k], reg_err(proof_registry::RegistryError::WrongRequester));
     assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Settle(1), Action::CloseJob(1)]);
     assert_eq!(h.epoch(1).state, epoch_state::VOIDED);
+}
+
+/// A vault created on a second registered model: its jobs are posted for that model, the prover
+/// attests against it, and the epoch settles. The protocol default stays the first model.
+#[test]
+fn vault_on_a_second_model() {
+    let mut h = setup_with(Opts { second_model: true, ..Default::default() });
+    let pr = proven_vault::state::Protocol::try_deserialize(&mut h.svm.get_account(&pda(&[b"protocol"], &VLT)).unwrap().data.as_slice()).unwrap();
+    assert_ne!(pr.model, h.model, "protocol default is the first model");
+    assert_eq!(h.vault_state().model, h.model);
+    assert_eq!(h.vault_state().digits, h.digits);
+    snapshot_epoch1(&mut h);
+    assert_eq!(h.job(1).model, h.model, "job posted for the vault's model");
+    h.prove_and_settle(1, 60);
+    assert_eq!(h.epoch(1).target_pct, 60);
 }

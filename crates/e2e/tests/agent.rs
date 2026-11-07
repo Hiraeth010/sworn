@@ -339,6 +339,7 @@ fn setup() -> H {
             usdc_mint: h.usdc,
             usdc_hold: h.usdc_hold,
             prompt: pda(&[b"prompt", h.agent.as_ref()], &AGT),
+            model: h.model,
             token_program: spl_token::ID,
             system_program: system_program::ID,
             rent: solana_sdk::sysvar::rent::ID,
@@ -482,4 +483,144 @@ impl H {
         let k = self.keeper.insecure_clone();
         self.ok(vec![fp_agent::ix::finalize(&self.job_pda(0), &p.pubkey())], &[&k]);
     }
+}
+
+fn register_model(h: &mut H, cid: [u8; 32]) -> Pubkey {
+    let a = h.admin.insecure_clone();
+    let model = pda(&[b"model", &cid], &REG);
+    let mut version = [0u8; 16];
+    version[..6].copy_from_slice(b"0.16.0");
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::RegisterModel { admin: a.pubkey(), config: pda(&[b"config"], &REG), model, system_program: system_program::ID }
+                .to_account_metas(None),
+            data: proof_registry::instruction::RegisterModel {
+                a: proof_registry::ModelArgs {
+                    commitment_id: cid,
+                    config_hash: [4; 32],
+                    ivk_key_hash: [5; 32],
+                    weights_manifest_hash: [6; 32],
+                    flashprove_version: version,
+                    window: 1024,
+                    policy: proof_registry::POLICY_EXACT,
+                    end_tokens: [EOT, 0, 0, 0],
+                    files_uri: [b'g'; 64],
+                },
+            }
+            .data(),
+        }],
+        &[&a],
+    );
+    model
+}
+
+/// A second agent of the same operator, on `model`, with BUY/SELL/HOLD on BONK.
+fn create_agent_on(h: &mut H, id: u64, model: Pubkey) -> Result<u64, (u32, Vec<String>)> {
+    let op = h.op.insecure_clone();
+    let agent = pda(&[b"agent", op.pubkey().as_ref(), &id.to_le_bytes()], &AGT);
+    let ix = Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::CreateAgent {
+            operator: op.pubkey(),
+            config: h.config(),
+            agent,
+            usdc_mint: h.usdc,
+            usdc_hold: pda(&[b"hold", agent.as_ref(), h.usdc.as_ref()], &AGT),
+            prompt: pda(&[b"prompt", agent.as_ref()], &AGT),
+            model,
+            token_program: spl_token::ID,
+            system_program: system_program::ID,
+            rent: solana_sdk::sysvar::rent::ID,
+        }
+        .to_account_metas(None),
+        data: agent_vault::instruction::CreateAgent {
+            id,
+            name: [b'x'; 32],
+            max_reply: 4,
+            answers: vec![
+                AnswerArg { tokens: vec![BUY], kind: kind::BUY, slot: 0, pct: 25 },
+                AnswerArg { tokens: vec![SELL], kind: kind::SELL, slot: 0, pct: 100 },
+                AnswerArg { tokens: vec![HOLD], kind: kind::HOLD, slot: 0, pct: 0 },
+            ],
+        }
+        .data(),
+    };
+    h.send(vec![ix], &[&op])
+}
+
+fn agent_state(h: &H, agent: &Pubkey) -> agent_vault::Agent {
+    let a = h.svm.get_account(agent).unwrap();
+    agent_vault::Agent::try_deserialize(&mut a.data.as_slice()).unwrap()
+}
+
+/// Each agent decides with the model it picked: a second registered model gets jobs posted for it,
+/// the first model's account is refused for that agent, and an inactive model can't be picked.
+#[test]
+fn agent_on_a_second_model() {
+    let mut h = setup();
+    let model_a = h.model;
+    let model_b = register_model(&mut h, [7u8; 32]);
+    create_agent_on(&mut h, 2, model_b).unwrap();
+    let op = h.op.insecure_clone();
+    let agent2 = pda(&[b"agent", op.pubkey().as_ref(), &2u64.to_le_bytes()], &AGT);
+    assert_eq!(agent_state(&h, &agent2).model, model_b);
+    assert_eq!(agent_state(&h, &h.agent).model, model_a, "the first agent keeps its model");
+
+    // Requests for agent 2 must name model B; its job is posted for model B.
+    h.agent = agent2;
+    let prompt: Vec<u32> = (100..140).collect();
+    h.ok(vec![h.ix_write_prompt(0, prompt.clone(), prompt.len() as u16)], &[&op]);
+    h.model = model_a;
+    assert!(h.send(vec![h.ix_request(0)], &[&op]).is_err(), "wrong model for this agent");
+    h.model = model_b;
+    h.ok(vec![h.ix_request(0)], &[&op]);
+    let job = h.svm.get_account(&h.job_pda(0)).unwrap();
+    let j: &proof_registry::Job = bytemuck::from_bytes(&job.data[8..8 + std::mem::size_of::<proof_registry::Job>()]);
+    assert_eq!(j.model, model_b);
+
+    // A model the registry switched off can't be picked.
+    let a = h.admin.insecure_clone();
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::SetModelActive { admin: a.pubkey(), config: pda(&[b"config"], &REG), model: model_b }.to_account_metas(None),
+            data: proof_registry::instruction::SetModelActive { active: false }.data(),
+        }],
+        &[&a],
+    );
+    let (code, _) = create_agent_on(&mut h, 3, model_b).unwrap_err();
+    assert_eq!(code, err(agent_vault::AgentError::ModelInactive));
+}
+
+/// Agents created before per-agent models are 32 bytes shorter. migrate_agent grows them in place
+/// and sets their model to the config's default; after that they work as before.
+#[test]
+fn migrate_old_agent() {
+    let mut h = setup();
+    let mut acc = h.svm.get_account(&h.agent).unwrap();
+    let new_len = acc.data.len();
+    acc.data.truncate(new_len - 32);
+    h.svm.set_account(h.agent, acc).unwrap();
+    assert!(agent_vault::Agent::try_deserialize(&mut h.svm.get_account(&h.agent).unwrap().data.as_slice()).is_err(), "old layout");
+
+    let k = h.keeper.insecure_clone();
+    let migrate = Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::MigrateAgent { payer: k.pubkey(), config: h.config(), agent: h.agent, system_program: system_program::ID }.to_account_metas(None),
+        data: agent_vault::instruction::MigrateAgent {}.data(),
+    };
+    h.ok(vec![migrate.clone()], &[&k]);
+    assert_eq!(h.svm.get_account(&h.agent).unwrap().data.len(), new_len);
+    let a = agent_state(&h, &h.agent);
+    assert_eq!(a.model, h.model, "default model");
+    assert_eq!(a.answers_len, 3, "rest of the account intact");
+    let (code, _) = h.send(vec![migrate], &[&k]).unwrap_err();
+    assert_eq!(code, err(agent_vault::AgentError::WrongState), "only once");
+
+    // And it decides as before.
+    let op = h.op.insecure_clone();
+    let prompt: Vec<u32> = (100..140).collect();
+    h.ok(vec![h.ix_write_prompt(0, prompt.clone(), prompt.len() as u16)], &[&op]);
+    h.ok(vec![h.ix_request(0)], &[&op]);
 }

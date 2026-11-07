@@ -102,6 +102,7 @@ pub mod agent_vault {
         a.usdc_hold = ctx.accounts.usdc_hold.key();
         a.prompt = ctx.accounts.prompt.key();
         a.max_reply = max_reply;
+        a.model = ctx.accounts.model.key();
         a.created_ts = Clock::get()?.unix_timestamp;
         a.bump = ctx.bumps.agent;
         ctx.accounts.prompt.load_init()?.agent = a.key();
@@ -326,6 +327,28 @@ pub mod agent_vault {
     }
 
     /// Return a finished decision's job rent to whoever paid it. Permissionless.
+    /// One-time upgrade of an agent created before agents chose their model: grows the account by
+    /// the `model` field and sets it to the config's default model. Anyone may pay for it.
+    pub fn migrate_agent(ctx: Context<MigrateAgent>) -> Result<()> {
+        let ai = ctx.accounts.agent.to_account_info();
+        require_keys_eq!(*ai.owner, crate::ID, AgentError::WrongState);
+        let new_len = 8 + Agent::INIT_SPACE;
+        let old_len = new_len - 32;
+        require!(ai.data_len() == old_len, AgentError::WrongState);
+        require!(ai.try_borrow_data()?[..8] == *Agent::DISCRIMINATOR, AgentError::WrongState);
+        let need = Rent::get()?.minimum_balance(new_len).saturating_sub(ai.lamports());
+        if need > 0 {
+            anchor_lang::system_program::transfer(
+                CpiContext::new(ctx.accounts.system_program.to_account_info(), anchor_lang::system_program::Transfer { from: ctx.accounts.payer.to_account_info(), to: ai.clone() }),
+                need,
+            )?;
+        }
+        ai.realloc(new_len, false)?;
+        // `model` is the last field, so it sits exactly where the old account ended.
+        ai.try_borrow_mut_data()?[old_len..new_len].copy_from_slice(ctx.accounts.config.model.as_ref());
+        Ok(())
+    }
+
     pub fn close_job(ctx: Context<CloseJob>) -> Result<()> {
         require!(ctx.accounts.decision.state != decision_state::REQUESTED, AgentError::WrongState);
         let a = &ctx.accounts.agent;
@@ -379,7 +402,8 @@ pub struct AgentConfig {
     pub admin: Pubkey,
     /// Receives the per-decision protocol fee.
     pub treasury: Pubkey,
-    /// The committed model every agent decision is proved against, and the prover assigned to jobs.
+    /// Default model (agents created before per-agent models are migrated to it), and the prover
+    /// assigned to jobs (Pubkey::default = any bonded prover).
     pub model: Pubkey,
     pub prover: Pubkey,
     pub usdc_mint: Pubkey,
@@ -442,6 +466,8 @@ pub struct Agent {
     pub executed: u64,
     pub created_ts: i64,
     pub bump: u8,
+    /// proof-registry Model every decision of this agent is proved against (chosen at creation).
+    pub model: Pubkey,
 }
 
 impl Agent {
@@ -518,9 +544,24 @@ pub struct CreateAgent<'info> {
     pub usdc_hold: Box<Account<'info, TokenAccount>>,
     #[account(init, payer = operator, space = 8 + core::mem::size_of::<PromptBuffer>(), seeds = [b"prompt", agent.key().as_ref()], bump)]
     pub prompt: AccountLoader<'info, PromptBuffer>,
+    /// The committed model this agent decides with: any active model in the proof registry.
+    #[account(constraint = model.active @ AgentError::ModelInactive)]
+    pub model: Box<Account<'info, Model>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct MigrateAgent<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"agent_config"], bump = config.bump)]
+    pub config: Box<Account<'info, AgentConfig>>,
+    /// CHECK: an agent-vault Agent in the old layout; checked by owner, discriminator and length.
+    #[account(mut)]
+    pub agent: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
@@ -562,9 +603,9 @@ pub struct WritePrompt<'info> {
 pub struct RequestDecision<'info> {
     #[account(mut)]
     pub operator: Signer<'info>,
-    #[account(seeds = [b"agent_config"], bump = config.bump, has_one = model, has_one = treasury)]
+    #[account(seeds = [b"agent_config"], bump = config.bump, has_one = treasury)]
     pub config: Box<Account<'info, AgentConfig>>,
-    #[account(mut, has_one = operator, has_one = prompt)]
+    #[account(mut, has_one = operator, has_one = prompt, has_one = model)]
     pub agent: Box<Account<'info, Agent>>,
     pub prompt: AccountLoader<'info, PromptBuffer>,
     #[account(init, payer = operator, space = 8 + Decision::INIT_SPACE, seeds = [b"decision", agent.key().as_ref(), &agent.next_decision.to_le_bytes()], bump)]
@@ -583,9 +624,9 @@ pub struct RequestDecision<'info> {
 #[derive(Accounts)]
 pub struct ExecuteDecision<'info> {
     pub operator: Signer<'info>,
-    #[account(seeds = [b"agent_config"], bump = config.bump, has_one = model)]
+    #[account(seeds = [b"agent_config"], bump = config.bump)]
     pub config: Box<Account<'info, AgentConfig>>,
-    #[account(mut, has_one = operator)]
+    #[account(mut, has_one = operator, has_one = model)]
     pub agent: Box<Account<'info, Agent>>,
     #[account(mut, has_one = agent, has_one = job)]
     pub decision: Box<Account<'info, Decision>>,
@@ -603,9 +644,9 @@ pub struct ExecuteDecision<'info> {
 
 #[derive(Accounts)]
 pub struct CloseDecision<'info> {
-    #[account(seeds = [b"agent_config"], bump = config.bump, has_one = model)]
+    #[account(seeds = [b"agent_config"], bump = config.bump)]
     pub config: Box<Account<'info, AgentConfig>>,
-    #[account(mut)]
+    #[account(mut, has_one = model)]
     pub agent: Box<Account<'info, Agent>>,
     #[account(mut, has_one = agent, has_one = job)]
     pub decision: Box<Account<'info, Decision>>,
@@ -695,4 +736,6 @@ pub enum AgentError {
     Slippage,
     #[msg("decision can't be closed yet")]
     NotClosable,
+    #[msg("model is not an active model in the proof registry")]
+    ModelInactive,
 }

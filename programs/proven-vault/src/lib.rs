@@ -94,15 +94,18 @@ pub mod proven_vault {
         require!(p.min_first_deposit > DEAD_SHARES, VaultError::BadParams);
         require!(p.creator_mgmt_bps <= pr.max_creator_mgmt_bps && p.creator_perf_bps <= pr.max_creator_perf_bps, VaultError::FeeTooHigh);
         require_keys_neq!(ctx.accounts.base_mint.key(), ctx.accounts.usdc_mint.key(), VaultError::BadParams);
-        require!(ctx.accounts.digits.load()?.frozen == 1, VaultError::BadTables);
+        {
+            let d = ctx.accounts.digits.load()?;
+            require!(d.frozen == 1 && d.model == ctx.accounts.model.key(), VaultError::BadTables);
+        }
 
         let now = Clock::get()?.unix_timestamp;
         let v = &mut ctx.accounts.vault;
         v.creator = ctx.accounts.creator.key();
         v.vault_id = vault_id;
         v.name = p.name;
-        v.model = pr.model;
-        v.digits = pr.digits;
+        v.model = ctx.accounts.model.key();
+        v.digits = ctx.accounts.digits.key();
         v.share_mint = ctx.accounts.share_mint.key();
         v.usdc_mint = ctx.accounts.usdc_mint.key();
         v.base_mint = ctx.accounts.base_mint.key();
@@ -699,7 +702,7 @@ pub struct AdminProtocol<'info> {
 pub struct CreateDigits<'info> {
     #[account(mut)]
     pub admin: Signer<'info>,
-    #[account(seeds = [b"protocol"], bump = protocol.bump, has_one = admin, has_one = model)]
+    #[account(seeds = [b"protocol"], bump = protocol.bump, has_one = admin)]
     pub protocol: Account<'info, Protocol>,
     pub model: Account<'info, Model>,
     #[account(init, payer = admin, space = 8 + core::mem::size_of::<ModelDigits>(), seeds = [b"digits", model.key().as_ref()], bump)]
@@ -710,7 +713,7 @@ pub struct CreateDigits<'info> {
 #[derive(Accounts)]
 pub struct EditDigits<'info> {
     pub admin: Signer<'info>,
-    #[account(seeds = [b"protocol"], bump = protocol.bump, has_one = admin, has_one = digits)]
+    #[account(seeds = [b"protocol"], bump = protocol.bump, has_one = admin)]
     pub protocol: Account<'info, Protocol>,
     #[account(mut)]
     pub digits: AccountLoader<'info, ModelDigits>,
@@ -721,10 +724,15 @@ pub struct EditDigits<'info> {
 pub struct InitVault<'info> {
     #[account(mut)]
     pub creator: Signer<'info>,
-    #[account(mut, seeds = [b"protocol"], bump = protocol.bump, has_one = usdc_mint, has_one = digits, has_one = treasury)]
+    #[account(mut, seeds = [b"protocol"], bump = protocol.bump, has_one = usdc_mint, has_one = treasury)]
     pub protocol: Box<Account<'info, Protocol>>,
     #[account(init, payer = creator, space = 8 + Vault::INIT_SPACE, seeds = [b"vault", creator.key().as_ref(), &vault_id.to_le_bytes()], bump)]
     pub vault: Box<Account<'info, Vault>>,
+    /// The committed model the vault decides with (any active registry model that has a digit
+    /// table), and that table.
+    #[account(constraint = model.active @ VaultError::BadParams)]
+    pub model: Box<Account<'info, Model>>,
+    #[account(seeds = [b"digits", model.key().as_ref()], bump)]
     pub digits: AccountLoader<'info, ModelDigits>,
     pub usdc_mint: Box<Account<'info, Mint>>,
     pub base_mint: Box<Account<'info, Mint>>,

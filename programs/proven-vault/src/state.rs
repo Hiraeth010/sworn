@@ -30,7 +30,7 @@ pub struct Protocol {
     pub treasury: Pubkey,
     /// The quote token every vault holds (USDC).
     pub usdc_mint: Pubkey,
-    /// proof-registry Model new vaults use, and its shared digit table.
+    /// Default proof-registry Model (and its digit table). Creators may pick any active model.
     pub model: Pubkey,
     pub digits: Pubkey,
     /// Prover authority new vaults assign (Pubkey::default = any bonded prover).
