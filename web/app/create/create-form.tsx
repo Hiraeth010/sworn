@@ -251,7 +251,7 @@ export function CreateForm({ models }: { models: ModelOption[] }) {
         <section className="space-y-5">
           <h2 className="text-[20px] font-semibold tracking-[-0.02em]">2. The strategy</h2>
           <p className="text-[14px] leading-relaxed text-muted">
-            Plain English. Every epoch the program fills in the inputs in curly braces with live values and asks the model.
+            Every epoch the program fills in the inputs in curly braces with live values and asks the model.
             Once created, the text is locked; changes wait out a timelock so depositors can leave first.
           </p>
           <Field label="System message" hint="who the model is">

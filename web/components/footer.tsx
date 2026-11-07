@@ -11,13 +11,14 @@ export function Footer() {
             <Link href="/" aria-label="Sworn home" className={styles.homeLink}>
               <Wordmark />
             </Link>
-            <p>AI decisions.<br />An open record.</p>
+            <p>Your agent trades.<br />Anyone can check it.</p>
           </div>
           <nav className={styles.footerColumn} aria-label="Product">
             <h2>Explore</h2>
-            <Link href="/vaults">Browse vaults</Link>
+            <Link href="/agents/new">Bring your agent</Link>
+            <Link href="/agents">Live agents</Link>
+            <Link href="/vaults">Vaults</Link>
             <Link href="/create">Create a vault</Link>
-            <Link href="/agents">Agents</Link>
           </nav>
           <nav className={styles.footerColumn} aria-label="Protocol resources">
             <h2>Under the hood</h2>
@@ -29,7 +30,7 @@ export function Footer() {
         </div>
         <div className={styles.footerBottom}>
           <span className={styles.networkLabel}><span aria-hidden="true" />Solana devnet</span>
-          <p>Test tokens. Proof status shown per epoch.</p>
+          <p>Test tokens. Proof status shown on every decision.</p>
           <Link href="/#proof">What the proof covers <span aria-hidden="true">↗</span></Link>
         </div>
       </div>

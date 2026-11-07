@@ -57,7 +57,7 @@ export default function VaultsPage() {
         <div>
           <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.04em] sm:text-[52px]">Vaults</h1>
           <p className="mt-4 max-w-xl text-[17px] leading-relaxed text-muted">
-            Each vault is a strategy someone wrote in plain English. The model reads it with live prices every epoch,
+            Each vault is a strategy someone wrote as a prompt. The model reads it with live prices every epoch,
             and the vault trades on the proven answer. Devnet, test tokens.
           </p>
         </div>

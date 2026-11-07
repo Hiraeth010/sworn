@@ -6,8 +6,8 @@ import { ConnectButton } from "./wallet";
 import styles from "./navigation.module.css";
 
 const navigation = [
-  { href: "/vaults", label: "Vaults" },
   { href: "/agents", label: "Agents" },
+  { href: "/vaults", label: "Vaults" },
   { href: "/#how-it-works", label: "How it works" },
 ];
 
@@ -91,8 +91,8 @@ export function Nav() {
             <span aria-hidden="true">↗</span>
           </Link>
         ))}
-        <Link href="/create" onClick={() => setMenuOpen(false)}>
-          <span>Create a vault</span>
+        <Link href="/agents/new" onClick={() => setMenuOpen(false)}>
+          <span>Bring your agent</span>
           <span aria-hidden="true">↗</span>
         </Link>
       </nav>

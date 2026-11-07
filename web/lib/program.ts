@@ -14,6 +14,8 @@ export const REGISTRY_PROGRAM = new PublicKey(devnet.proof_registry);
 export const PYTH_PUSH_ORACLE = new PublicKey("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
 export const USDC_MINT = new PublicKey(devnet.usdc_mint);
 export const FLAGSHIP = devnet.vault;
+/** The demo agent featured on the homepage (BONK Bot). */
+export const DEMO_AGENT = "CAo7gJUkm9eSCF8vm4oyF2reTV7nzoDVM3GTsacvK9j8";
 export const MODEL_COMMITMENT = "c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46";
 export const HOLD = 255;
 
