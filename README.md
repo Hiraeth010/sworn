@@ -52,12 +52,12 @@ with a wallet. `web/scripts/e2e-create.ts` runs the create + deposit path on dev
 | Path | What |
 |---|---|
 | `programs/proof-registry` | **Layer 1.** Models, prover bonds, jobs, attestations (the program computes the exact request-file hash `cp_verify` must accept), challenges, committee votes, slashing |
-| `programs/proven-vault` | **Layer 2.** Protocol config + creator vaults (any token/USDC): locked prompt template, on-chain prompt rendering from Pyth + balances + price history, fees as shares, posts each epoch as a registry job, parses the final reply into a target weight, bounded Jupiter execution, USDC deposits, in-kind withdrawals |
+| `programs/proven-vault` | **Layer 2.** Protocol config + creator vaults (any token/USDC, any active registry model that has a digit table): locked prompt template, on-chain prompt rendering from Pyth + balances + price history, fees as shares, posts each epoch as a registry job, parses the final reply into a target weight, bounded Jupiter execution, USDC deposits, in-kind withdrawals |
 | `crates/fp-core` | Pure Rust shared by both: request-file bytes, digit-token rendering, answer parsing, vault math |
 | `tests/request_matches_spool.py` | Byte-for-byte check of fp-core's request files against FlashProve's own `spool.whole_reply` |
 | `crates/fp-agent` | Off-chain agent: **keeper** (snapshot, finalize, expire, settle, execute, void), **prover** (mock, or `--prover-cmd` that runs the GPU box script), **verifier** (mock, or real `cp_verify` with FlashProve's acceptance rule; challenges, votes, times out stuck disputes). One `Chain` trait, so it runs over RPC (`--features rpc` binary) or LiteSVM |
 | `crates/e2e` | LiteSVM end-to-end tests (12): both compiled programs, faked Pyth accounts, mock Jupiter, fees, caps, history inputs, a sub-cent token, plus the agent roles driven against them |
-| `programs/agent-vault` | Agent vaults: an AI agent's own funds, traded only on proven replies to prompts it publishes |
+| `programs/agent-vault` | Agent vaults: an AI agent's own funds, traded only on proven replies to prompts it publishes. Each agent picks its model (any active registry model) at creation |
 | `programs/devnet-swap` | DEVNET ONLY: oracle-priced pool per test token, standing in for Jupiter |
 | `web/` | swornai.io (Next.js on Vercel): vaults, exact prompts, create-a-vault, deposits |
 | `sdk/` | `@swornai/sdk`: TypeScript SDK for agent vaults (create an agent, `decide()` = request → wait for the proof → execute). Example: `sdk/examples/momentum-bot.ts` |
