@@ -11,6 +11,7 @@ VERIFIER_MODE=${VERIFIER_MODE:---mock}
 # Real proofs: REAL=1 bash devnet/run_agents.sh (GPU box serving, tunnel open: docs/step2-gpu-prover.md)
 if [ "${REAL:-}" = 1 ]; then
   S=step0/results/results/sample
+  export MSYS2_ARG_CONV_EXCL=/home/   # keep cp_verify's WSL path as is (Git Bash rewrites /home/... to C:/Program Files/Git/home/...)
   PROVER_MODE="--remote http://127.0.0.1:8787"
   VERIFIER_MODE="--cp-verify /home/dev/FlashProve/bin/cp_verify --config $S/config --ivk $S/ivk --wsl Ubuntu-24.04"
 fi
