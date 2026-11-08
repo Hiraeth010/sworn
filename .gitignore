@@ -10,3 +10,4 @@ step0/results/
 __pycache__/
 keys/
 devnet/logs/
+devnet/proofs/

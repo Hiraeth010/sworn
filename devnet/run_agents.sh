@@ -30,4 +30,8 @@ supervise() { # name, command...: run it forever, restarting after an exit
 supervise keeper   $A keeper   --rpc "$RPC" --keypair keys/devnet-deployer.json --all --devnet-swap --interval 20
 supervise prover   $A prover   --rpc "$RPC" --keypair keys/devnet-prover.json   --all --store devnet/proofs $PROVER_MODE --interval 20
 supervise verifier $A verifier --rpc "$RPC" --keypair keys/devnet-verifier.json --all --store devnet/proofs $VERIFIER_MODE --challenge --interval 20
+# Real proofs go public as they're made: swornai.io/proofs/<sha256> (web/scripts/upload-proofs.mts).
+if [ "${REAL:-}" = 1 ]; then
+  supervise uploader bash -c 'cd web && exec npx tsx scripts/upload-proofs.mts --watch'
+fi
 echo "agents started (supervised): $(cat devnet/logs/{keeper,prover,verifier}.pid | tr '\n' ' ')"

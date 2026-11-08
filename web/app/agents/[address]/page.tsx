@@ -96,9 +96,15 @@ async function AgentView({ params }: { params: Promise<{ address: string }> }) {
                     {model.commitmentId.slice(0, 10)}…{model.commitmentId.slice(-6)}
                   </span>
                   .{" "}
-                  {latest.proofKind === "real"
-                    ? `FlashProve proof ${latest.proofSha.slice(0, 12)}…, checked by our verifier. `
-                    : latest.proofKind === "mock"
+                  {latest.proofKind === "real" ? (
+                    <>
+                      FlashProve proof {latest.proofSha.slice(0, 12)}…, checked by our verifier.{" "}
+                      <Link href={`/verify/${agentPdas.job(new PublicKey(a.address), latest.index).toBase58()}`} className="link text-fg">
+                        Download it and check it yourself
+                      </Link>
+                      .{" "}
+                    </>
+                  ) : latest.proofKind === "mock"
                       ? "Proof simulated on devnet (mock prover, not the model). "
                       : latest.state === "requested"
                         ? "Waiting for the proof. "

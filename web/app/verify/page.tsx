@@ -116,8 +116,9 @@ python3 ../integrations/check_proof.py sample.proof request.req \\
           and use the &ldquo;check&rdquo; link on any decision.
         </p>
         <p className="text-[14px] leading-relaxed text-faint">
-          On devnet most decisions come from a mock prover, so there is no real proof to check yet: their check pages say so. Real
-          proofs will be downloadable once proof storage is public.
+          On devnet most decisions come from a mock prover, so there is no proof to check: their check pages say so. Decisions
+          proven on our GPUs have a Download proof button and the exact commands to check them. Each proof is also at
+          swornai.io/proofs/&lt;sha256&gt;, using the proof hash stored on Solana with the decision.
         </p>
       </section>
 
