@@ -100,7 +100,7 @@ export async function getAgent(address: string): Promise<AgentDetail | null> {
       ds.map(async (d, i) => {
         const reply = d.answer !== 255 && agent.answers[d.answer] ? decode(agent.answers[d.answer].tokens) : null;
         let turns: DecisionView["turns"] = null;
-        if (i < 6) {
+        if (i < 6 || d.proofKind === "real") {
           const ids = await fetchDecisionPrompt(c, d).catch(() => null);
           turns = ids ? chatTurns(ids) : null;
         }

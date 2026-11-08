@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { getAgent } from "@/lib/agents-data";
 import { modelByAddress } from "@/lib/models";
-import { KIND } from "@/lib/agent";
+import { PublicKey } from "@solana/web3.js";
+import { KIND, agentPdas } from "@/lib/agent";
 import { DEMO_AGENT, MODEL_COMMITMENT, explorer, tokenByMint, units } from "@/lib/program";
 import { Turns } from "./statement";
 import { Ago } from "./time";
@@ -26,7 +27,11 @@ export function AgentPreviewSkeleton() {
 /** A live agent's latest finished decision: the prompt it wrote, the proven reply, and the trade. */
 export async function AgentPreview() {
   const data = await getAgent(DEMO_AGENT);
-  const d = data?.decisions.find((x) => x.state !== "requested" && x.turns) ?? data?.decisions.find((x) => x.turns);
+  // Feature the latest decision with a real FlashProve proof; fall back to the latest finished one.
+  const d =
+    data?.decisions.find((x) => x.proofKind === "real" && x.state !== "requested" && x.turns) ??
+    data?.decisions.find((x) => x.state !== "requested" && x.turns) ??
+    data?.decisions.find((x) => x.turns);
   if (!data || !d) {
     return (
       <div className={`${styles.console} ${styles.consoleEmpty}`}>
@@ -156,8 +161,18 @@ export async function AgentPreview() {
           {d.proofKind === "mock"
             ? "This decision was answered by a mock prover, not the model. The proof is simulated; all balances are test tokens."
             : d.proofKind === "real"
-              ? "This decision records a real proof. All balances are test tokens on Solana devnet. A proof shows the model made the call, not that the call was good."
+              ? "This decision records a real FlashProve proof, made on our GPUs. All balances are test tokens on Solana devnet. A proof shows the model made the call, not that the call was good. "
               : "All balances are test tokens on Solana devnet. A decision is only model-proven when a real proof is recorded."}
+          {d.proofKind === "real" && (
+            <>
+              <Link href={`/verify/${agentPdas.job(new PublicKey(a.address), d.index).toBase58()}`} className={styles.textLink}>
+                Download the proof and check it yourself →
+              </Link>{" "}
+              <Link href="/proofs" className={styles.textLink}>
+                All real proofs →
+              </Link>
+            </>
+          )}
         </p>
       </div>
       <details className={styles.promptDisclosure}>
