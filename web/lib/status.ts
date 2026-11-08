@@ -2,8 +2,7 @@ import "server-only";
 import { SERVER_RPC_URL } from "./rpc";
 import { cacheLife } from "next/cache";
 import { Connection, PublicKey } from "@solana/web3.js";
-import { TOKENS, pdas, pythFeedAccount, readPythPrice, decodeEpoch, epochLabel } from "./program";
-import { listVaults } from "./vaults";
+import { TOKENS, pythFeedAccount, readPythPrice } from "./program";
 import { listAgents } from "./agents-data";
 import { agentPdas, decodeDecision } from "./agent";
 
@@ -30,7 +29,7 @@ export async function getStatus(): Promise<Status> {
     return { level: "down", checks, chainTime: now, checkedAt: Date.now() };
   }
 
-  // Price feeds: every vault and agent trade depends on them.
+  // Price feeds: every agent trade depends on them.
   const feeds = await conn.getMultipleAccountsInfo(TOKENS.map((t) => pythFeedAccount(t.feed_id)));
   TOKENS.forEach((t, i) => {
     const p = readPythPrice(feeds[i]?.data ?? new Uint8Array());
@@ -41,26 +40,6 @@ export async function getStatus(): Promise<Status> {
       level: age < 600 ? "ok" : age < 1800 ? "warn" : "down",
       detail: p ? `last update ${ago(age)} ago` : "unreadable",
     });
-  });
-
-  // Vaults: the keeper should snapshot every epoch, and no epoch should sit open for long.
-  const vaults = await listVaults();
-  const latest = await conn.getMultipleAccountsInfo(vaults.map((v) => pdas.epoch(new PublicKey(v.address), v.nextEpoch - 1n)));
-  vaults.forEach((v, i) => {
-    const a = latest[i];
-    const e = a ? decodeEpoch("", a.data) : null;
-    const since = e ? now - e.publishTime : now - v.genesisTs;
-    const cadence = v.epochSecs;
-    let level: Level = "ok";
-    let detail = e ? `epoch ${e.index} ${ago(since)} ago (${epochLabel(cadence)}), ${e.state === "proving" ? "proving" : e.state}` : `no epoch yet, created ${ago(since)} ago`;
-    if (e && e.state === "proving" && since > 900) {
-      level = since > 1800 ? "down" : "warn";
-      detail = `epoch ${e.index} waiting for a proof for ${ago(since)}`;
-    } else if (since > 2 * cadence + 600) {
-      level = since > 4 * cadence ? "down" : "warn";
-      detail = `last epoch ${ago(since)} ago, expected ${epochLabel(cadence)}`;
-    }
-    checks.push({ group: "Vaults (keeper + prover)", name: v.name || v.address.slice(0, 8), href: `/vaults/${v.address}`, level, detail });
   });
 
   // Agents: an open decision should finish within the attest + challenge + execute windows.

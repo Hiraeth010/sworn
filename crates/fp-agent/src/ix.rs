@@ -1,102 +1,9 @@
-//! Instruction builders for both programs.
+//! Instruction builders for proof-registry and agent-vault.
 
 use anchor_lang::{InstructionData, ToAccountMetas};
-use solana_sdk::{
-    instruction::{AccountMeta, Instruction},
-    pubkey::Pubkey,
-    system_program,
-};
+use solana_sdk::{instruction::Instruction, pubkey::Pubkey, system_program};
 
 use crate::state::*;
-use proven_vault::state::Vault;
-
-pub fn snapshot(payer: &Pubkey, vault_key: &Pubkey, v: &Vault, price: &Pubkey, index: u64) -> Instruction {
-    Instruction {
-        program_id: VLT,
-        accounts: proven_vault::accounts::Snapshot {
-            payer: *payer,
-            protocol: protocol_pda(),
-            vault: *vault_key,
-            template: v.template,
-            digits: v.digits,
-            model: v.model,
-            price_update: *price,
-            usdc_vault: v.usdc_vault,
-            base_vault: v.base_vault,
-            share_mint: v.share_mint,
-            mint_auth: mint_auth_pda(vault_key),
-            creator_fees: v.creator_fees,
-            protocol_fees: v.protocol_fees,
-            epoch: epoch_pda(vault_key, index),
-            job: job_pda(vault_key, index),
-            registry_program: REG,
-            token_program: spl_token::ID,
-            system_program: system_program::ID,
-        }
-        .to_account_metas(None),
-        data: proven_vault::instruction::Snapshot { index }.data(),
-    }
-}
-
-/// `template`: the one the epoch was rendered from (`Epoch::template`).
-pub fn settle(vault_key: &Pubkey, v: &Vault, index: u64, template: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: VLT,
-        accounts: proven_vault::accounts::Settle {
-            vault: *vault_key,
-            epoch: epoch_pda(vault_key, index),
-            job: job_pda(vault_key, index),
-            template: *template,
-            model: v.model,
-        }
-        .to_account_metas(None),
-        data: proven_vault::instruction::Settle {}.data(),
-    }
-}
-
-/// Close a finished epoch's job; the rent goes to the job's fee payer.
-pub fn close_job(vault_key: &Pubkey, index: u64, rent_to: &Pubkey) -> Instruction {
-    let job = job_pda(vault_key, index);
-    Instruction {
-        program_id: VLT,
-        accounts: proven_vault::accounts::CloseEpochJob {
-            vault: *vault_key,
-            epoch: epoch_pda(vault_key, index),
-            job,
-            rent_to: *rent_to,
-            registry_program: REG,
-        }
-        .to_account_metas(None),
-        data: proven_vault::instruction::CloseJob {}.data(),
-    }
-}
-
-pub fn void_stale(vault_key: &Pubkey, index: u64) -> Instruction {
-    Instruction {
-        program_id: VLT,
-        accounts: proven_vault::accounts::VoidStale { vault: *vault_key, epoch: epoch_pda(vault_key, index) }.to_account_metas(None),
-        data: proven_vault::instruction::VoidStale {}.data(),
-    }
-}
-
-/// `execute` with the swap route's accounts appended as remaining accounts.
-/// `swap_program` is the program the vault build calls: Jupiter, or devnet-swap for a devnet build.
-pub fn execute(keeper: &Pubkey, vault_key: &Pubkey, v: &Vault, index: u64, price: &Pubkey, swap_program: &Pubkey, route: Vec<AccountMeta>, route_data: Vec<u8>) -> Instruction {
-    let mut accounts = proven_vault::accounts::Execute {
-        keeper: *keeper,
-        vault: *vault_key,
-        epoch: epoch_pda(vault_key, index),
-        price_update: *price,
-        usdc_vault: v.usdc_vault,
-        base_vault: v.base_vault,
-        share_mint: v.share_mint,
-        jupiter_program: *swap_program,
-        token_program: spl_token::ID,
-    }
-    .to_account_metas(None);
-    accounts.extend(route);
-    Instruction { program_id: VLT, accounts, data: proven_vault::instruction::Execute { route_data }.data() }
-}
 
 pub fn attest(authority: &Pubkey, job: &Pubkey, model: &Pubkey, reply: Vec<u32>, proof_sha256: [u8; 32], proof_uri: [u8; 64]) -> Instruction {
     Instruction {
@@ -184,7 +91,7 @@ pub fn close_decision(agent: &Pubkey, index: u64, model: &Pubkey) -> Instruction
     Instruction {
         program_id: AGT,
         accounts: agent_vault::accounts::CloseDecision {
-            config: pda(&[b"agent_config"], &AGT),
+            config: agent_config_pda(),
             agent: *agent,
             decision: decision_pda(agent, index),
             job: job_pda(agent, index),

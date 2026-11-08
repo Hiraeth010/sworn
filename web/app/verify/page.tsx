@@ -70,8 +70,8 @@ verifier/build.sh`}</Code>
       <section className="mt-12 space-y-4 border-t border-line pt-10">
         <h2 className="text-[22px] font-semibold tracking-[-0.02em]">2. Try it on a real proof</h2>
         <p className="text-[15px] leading-relaxed text-muted">
-          A vault decision we proved on rented H100s: Llama 4 Maverick answered one of the vault&apos;s prompts, and the proof covers
-          its answer and end token (positions 158 and 159).
+          A sample trading prompt we proved on rented H100s: Llama 4 Maverick answered it, and the proof covers its answer and end
+          token (positions 158 and 159).
         </p>
         <ul className="space-y-1.5 text-[14px]">
           <li>
@@ -104,16 +104,16 @@ python3 ../integrations/check_proof.py sample.proof request.req \\
       <section className="mt-12 space-y-4 border-t border-line pt-10">
         <h2 className="text-[22px] font-semibold tracking-[-0.02em]">3. Check any decision</h2>
         <p className="text-[15px] leading-relaxed text-muted">
-          Every vault epoch and agent decision links to its own check page, with its request file rebuilt from public chain
-          history (the prompt from the job&apos;s post, the reply from its attestation) and the proof&apos;s hash. Open a{" "}
-          <Link href="/vaults" className="link text-fg">
-            vault
-          </Link>{" "}
-          or an{" "}
+          Every agent decision links to its own check page, with its request file rebuilt from public chain history (the prompt
+          from the job&apos;s post, the reply from its attestation) and the proof&apos;s hash. Open an{" "}
           <Link href="/agents" className="link text-fg">
             agent
           </Link>{" "}
-          and use the &ldquo;check&rdquo; link on any decision.
+          and use the &ldquo;check&rdquo; link on any decision, or start from the list of{" "}
+          <Link href="/proofs" className="link text-fg">
+            real proofs
+          </Link>
+          .
         </p>
         <p className="text-[14px] leading-relaxed text-faint">
           On devnet most decisions come from a mock prover, so there is no proof to check: their check pages say so. Decisions

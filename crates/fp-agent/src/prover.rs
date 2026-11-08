@@ -9,13 +9,13 @@ use proof_registry::status;
 
 /// Produces the model's reply to a prompt plus a proof of it.
 pub trait Prover {
-    /// `prompt`: token ids; `allowed`: the requesting vault's allowed answers (a real prover
+    /// `prompt`: token ids; `allowed`: the requesting agent's allowed answers (a real prover
     /// ignores them: the model decides). Returns (reply ending with an end token, proof bytes).
     fn prove(&mut self, prompt: &[u32], end_tokens: &[u32], max_reply: usize, allowed: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u8>)>;
 }
 
 /// No GPU: answers with a mock proof. Either always the same answer, or (`pick`) one of the
-/// vault's allowed answers chosen by a hash of the prompt, so devnet vaults with any answer set
+/// agent's allowed answers chosen by a hash of the prompt, so devnet agents with any answer set
 /// keep moving. Neither is the model's real answer.
 pub struct MockProver {
     pub answer: Option<Vec<u32>>,
@@ -37,7 +37,7 @@ impl Prover for MockProver {
             Some(a) => a.clone(),
             None => {
                 if allowed.is_empty() {
-                    return Err("vault has no allowed answers".into());
+                    return Err("agent has no allowed answers".into());
                 }
                 let h = proof::sha256(bytemuck::cast_slice::<u32, u8>(prompt));
                 allowed[h[0] as usize % allowed.len()].clone()
@@ -102,18 +102,17 @@ impl Prover for CommandProver {
 
 pub struct ProverAgent {
     pub authority: Keypair,
-    /// The requester whose jobs this agent answers (a vault or an agent account).
-    pub vault: Pubkey,
-    pub kind: state::Requester,
+    /// The agent account whose jobs this prover answers.
+    pub agent: Pubkey,
     pub prover: Box<dyn Prover>,
     pub store: Box<dyn ProofStore>,
 }
 
 impl ProverAgent {
-    /// If the vault's current job is posted, assigned to us (or open), and not past its deadline: prove and attest.
+    /// If the agent's current job is posted, assigned to us (or open), and not past its deadline: prove and attest.
     pub fn tick(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
-        let Some(idx) = state::current_job(c, &self.vault, self.kind)? else { return Ok(None) };
-        let job_key = state::job_pda(&self.vault, idx);
+        let Some(idx) = state::current_job(c, &self.agent)? else { return Ok(None) };
+        let job_key = state::job_pda(&self.agent, idx);
         let Ok(job) = state::job(c, &job_key) else { return Ok(None) };
         let me = self.authority.pubkey();
         if job.status != status::POSTED || c.now() > job.attest_deadline {
@@ -124,15 +123,9 @@ impl ProverAgent {
         }
         let model = state::model(c, &job.model)?;
         let prompt = &job.prompt[..job.prompt_len as usize];
-        let allowed = match self.kind {
-            state::Requester::Vault => state::epoch(c, &state::epoch_pda(&self.vault, idx))
-                .and_then(|e| state::template(c, &e.template))
-                .map(|t| t.answer_specs().iter().map(|a| a.tokens[..a.len as usize].to_vec()).collect::<Vec<_>>())
-                .unwrap_or_default(),
-            state::Requester::Agent => state::agent(c, &self.vault)
-                .map(|a| a.answers[..a.answers_len as usize].iter().map(|x| x.tokens[..x.len as usize].to_vec()).collect())
-                .unwrap_or_default(),
-        };
+        let allowed: Vec<Vec<u32>> = state::agent(c, &self.agent)
+            .map(|a| a.answers[..a.answers_len as usize].iter().map(|x| x.tokens[..x.len as usize].to_vec()).collect())
+            .unwrap_or_default();
         let (reply, proof_bytes) = self.prover.prove(prompt, &model.end_tokens, job.max_reply as usize, &allowed)?;
         let uri = self.store.put(&proof_bytes)?;
         let sha = proof::sha256(&proof_bytes);

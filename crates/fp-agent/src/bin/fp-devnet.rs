@@ -1,14 +1,16 @@
-//! fp-devnet: devnet setup for proof-registry + proven-vault v2 (devnet build) + devnet-swap.
+//! fp-devnet: devnet setup for proof-registry + agent-vault (devnet build) + devnet-swap.
 //!
-//!   fp-devnet setup --rpc URL --keypair keys/devnet-deployer.json [--state devnet/devnet.json]
+//!   fp-devnet setup          --rpc URL --keypair keys/devnet-deployer.json [--state devnet/devnet.json]
+//!   fp-devnet open-proving   --rpc URL --keypair FILE   (any bonded prover may answer agent jobs)
+//!   fp-devnet close-proving  --rpc URL --keypair FILE   (only keys/devnet-prover.json)
+//!   fp-devnet migrate-agents --rpc URL --keypair FILE   (grow pre-per-agent-model agent accounts)
 //!
-//! Run from the repository root. Every step skips what already exists, so a failed run can be
-//! re-run. It sets up:
+//! Run from the repository root. Every setup step skips what already exists, so a failed run can
+//! be re-run. It sets up:
 //! - the registry (config, committee, FlashProve's published Maverick commitment, a bonded prover);
-//! - the vault protocol (treasury, fee rates) and the model's shared digit table (real Llama 4 ids);
-//! - test tokens tSOL/tBTC/tETH/tBONK/tJUP, each with a devnet-swap pool priced by its live Pyth
-//!   feed (devnet has no Jupiter and little SOL, so every devnet vault trades test tokens);
-//! - the flagship vault, with the prompt template proved on the GPU box, and a 100 tUSDC deposit.
+//! - test USDC and test tokens tSOL/tBTC/tETH/tBONK/tJUP, each with a devnet-swap pool priced by
+//!   its live Pyth feed (devnet has no Jupiter and little SOL, so every devnet agent trades test tokens);
+//! - the agent-vault config (fees, the assigned prover).
 //!
 //! Writes the addresses to the state file (no secrets in it). Keys (gitignored, made if missing):
 //! keys/devnet-prover.json, keys/devnet-verifier.json, keys/devnet-usdc-mint.json,
@@ -20,7 +22,6 @@ use solana_sdk::program_pack::Pack;
 
 use anchor_lang::{InstructionData, ToAccountMetas};
 use fp_agent::{chain::rpc::RpcChain, keeper::DevnetSwap, proof::sha256, state, Chain};
-use fp_core::render::{Slot, SLOT_MARK};
 use solana_sdk::{
     instruction::Instruction,
     pubkey::Pubkey,
@@ -28,16 +29,12 @@ use solana_sdk::{
     signer::Signer,
     system_instruction, system_program,
 };
-use spl_associated_token_account::{get_associated_token_address as ata, instruction::create_associated_token_account_idempotent as create_ata};
 
 const SOL: u64 = 1_000_000_000;
 const USDC: u64 = 1_000_000;
 const COMMITMENT: &str = "c7982f8a090b5e47c2f04e3b10bda65600d53322480cdd8f3ded328529271f46";
 const ENDS: [u32; 4] = [200_008, 200_007, 200_001, 0];
-const FLAGSHIP_ID: u64 = 3;
-const TEMPLATE_VERSION: u16 = 1;
-/// Devnet Pyth sponsored feeds update every ~306 s, so windows and price ages must exceed that.
-const SNAPSHOT_WINDOW_SECS: u32 = 450;
+/// Devnet Pyth sponsored feeds update every ~306 s, so price ages must exceed that.
 const MAX_PRICE_AGE_SECS: u32 = 600;
 
 /// (symbol, decimals, Pyth feed id, price decimals for prompts, price step in those units)
@@ -69,32 +66,6 @@ fn hex32(s: &str) -> [u8; 32] {
         o[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
     }
     o
-}
-
-fn json(path: &str) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
-}
-
-fn name32(s: &str) -> [u8; 32] {
-    let mut n = [0u8; 32];
-    n[..s.len().min(32)].copy_from_slice(&s.as_bytes()[..s.len().min(32)]);
-    n
-}
-
-/// The step-0 template used v1 slot ids (SLOT_MARK | 1..=6); map them to v2 slot tokens.
-fn v2_slot(t: u32) -> u32 {
-    if t < SLOT_MARK {
-        return t;
-    }
-    match t & 0xFFFF {
-        1 => Slot::Price.token(),
-        2 => Slot::PriceAgo(1).token(),
-        3 => Slot::BasePct.token(),
-        4 => Slot::UsdcPct.token(),
-        5 => Slot::NavUsd.token(),
-        6 => Slot::EpochIndex.token(),
-        x => panic!("unknown v1 slot {x}"),
-    }
 }
 
 struct S {
@@ -159,7 +130,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let flag = |n: &str| args.iter().position(|a| a == n).and_then(|i| args.get(i + 1)).cloned();
     if args.get(1).map(String::as_str) == Some("open-proving") || args.get(1).map(String::as_str) == Some("close-proving") {
-        // Let any bonded prover answer vault and agent jobs (or go back to only ours).
+        // Let any bonded prover answer agent jobs (or go back to only ours).
         let open = args[1] == "open-proving";
         let rpc = flag("--rpc").unwrap_or_else(|| "https://api.devnet.solana.com".into());
         let admin = read_keypair_file(flag("--keypair").expect("--keypair")).expect("keypair");
@@ -167,43 +138,25 @@ fn main() {
         let a = admin.pubkey();
         let ours = read_keypair_file("keys/devnet-prover.json").expect("keys/devnet-prover.json").pubkey();
         let prover = if open { Pubkey::default() } else { ours };
-        let pr = state::protocol(&c).expect("protocol");
-        let p = proven_vault::state::ProtocolParams {
-            treasury: pr.treasury,
-            prover,
-            job_fee_lamports: pr.job_fee_lamports,
-            mgmt_bps: pr.mgmt_bps,
-            perf_cut_bps: pr.perf_cut_bps,
-            max_creator_mgmt_bps: pr.max_creator_mgmt_bps,
-            max_creator_perf_bps: pr.max_creator_perf_bps,
-            max_slippage_bps: pr.max_slippage_bps,
-            min_epoch_secs: pr.min_epoch_secs,
+        let ac = state::agent_config(&c).expect("agent config");
+        let ix = Instruction {
+            program_id: agent_vault::ID,
+            accounts: agent_vault::accounts::AdminConfig { admin: a, config: state::agent_config_pda() }.to_account_metas(None),
+            data: agent_vault::instruction::UpdateConfig {
+                p: agent_vault::ConfigParams {
+                    treasury: ac.treasury,
+                    prover,
+                    job_fee_lamports: ac.job_fee_lamports,
+                    decision_fee_lamports: ac.decision_fee_lamports,
+                    attest_secs: ac.attest_secs,
+                    execute_secs: ac.execute_secs,
+                },
+                new_admin: a,
+            }
+            .data(),
         };
-        let mut ixs = vec![Instruction {
-            program_id: proven_vault::ID,
-            accounts: proven_vault::accounts::AdminProtocol { admin: a, protocol: state::protocol_pda() }.to_account_metas(None),
-            data: proven_vault::instruction::UpdateProtocol { p, new_admin: a }.data(),
-        }];
-        if let Ok(ac) = state::agent_config(&c) {
-            ixs.push(Instruction {
-                program_id: agent_vault::ID,
-                accounts: agent_vault::accounts::AdminConfig { admin: a, config: pda(&[b"agent_config"], &agent_vault::ID) }.to_account_metas(None),
-                data: agent_vault::instruction::UpdateConfig {
-                    p: agent_vault::ConfigParams {
-                        treasury: ac.treasury,
-                        prover,
-                        job_fee_lamports: ac.job_fee_lamports,
-                        decision_fee_lamports: ac.decision_fee_lamports,
-                        attest_secs: ac.attest_secs,
-                        execute_secs: ac.execute_secs,
-                    },
-                    new_admin: a,
-                }
-                .data(),
-            });
-        }
-        c.send(ixs, &[&admin]).unwrap_or_else(|e| panic!("FAILED: {e}"));
-        println!("{}: vault jobs and agent jobs now assigned to {}", args[1], if open { "any bonded prover".to_string() } else { ours.to_string() });
+        c.send(vec![ix], &[&admin]).unwrap_or_else(|e| panic!("FAILED: {e}"));
+        println!("{}: agent jobs now assigned to {}", args[1], if open { "any bonded prover".to_string() } else { ours.to_string() });
         return;
     }
     if args.get(1).map(String::as_str) == Some("migrate-agents") {
@@ -217,7 +170,7 @@ fn main() {
         for agent in old {
             let ix = Instruction {
                 program_id: agent_vault::ID,
-                accounts: agent_vault::accounts::MigrateAgent { payer: admin.pubkey(), config: pda(&[b"agent_config"], &agent_vault::ID), agent, system_program: system_program::ID }
+                accounts: agent_vault::accounts::MigrateAgent { payer: admin.pubkey(), config: state::agent_config_pda(), agent, system_program: system_program::ID }
                     .to_account_metas(None),
                 data: agent_vault::instruction::MigrateAgent {}.data(),
             };
@@ -237,8 +190,8 @@ fn main() {
     let admin = read_keypair_file(flag("--keypair").expect("--keypair")).expect("keypair");
     let mut s = S { c: RpcChain::new(&rpc), admin, out: serde_json::Map::new() };
     let a = s.admin.pubkey();
-    let (reg, vlt, swp) = (proof_registry::ID, proven_vault::ID, fp_agent::keeper::DEVNET_SWAP);
-    for (n, p) in [("proof_registry", reg), ("proven_vault", vlt), ("devnet_swap", swp)] {
+    let (reg, agt, swp) = (proof_registry::ID, agent_vault::ID, fp_agent::keeper::DEVNET_SWAP);
+    for (n, p) in [("proof_registry", reg), ("agent_vault", agt), ("devnet_swap", swp)] {
         assert!(s.c.account(&p).map(|x| x.executable).unwrap_or(false), "{n} ({p}) is not deployed");
         s.note(n, &p);
     }
@@ -356,59 +309,6 @@ fn main() {
     }
     s.note("prover_pda", &prover_pda);
 
-    // --- vault protocol + shared digit table ---
-    let protocol = state::protocol_pda();
-    let digits = state::digits_pda(&model);
-    if !s.exists(&protocol) {
-        s.send(
-            "init_protocol (1%/yr protocol fee, 20% of creator performance fees)",
-            vec![Instruction {
-                program_id: vlt,
-                accounts: proven_vault::accounts::InitProtocol { admin: a, protocol, usdc_mint, model, system_program: system_program::ID }.to_account_metas(None),
-                data: proven_vault::instruction::InitProtocol {
-                    p: proven_vault::state::ProtocolParams {
-                        treasury: treasury.pubkey(),
-                        prover: prover.pubkey(),
-                        job_fee_lamports: 1_000_000,
-                        mgmt_bps: 100,
-                        perf_cut_bps: 2_000,
-                        max_creator_mgmt_bps: 300,
-                        max_creator_perf_bps: 3_000,
-                        max_slippage_bps: 300,
-                        min_epoch_secs: 900,
-                    },
-                }
-                .data(),
-            }],
-            &[],
-        );
-    }
-    s.note("protocol", &protocol);
-    let frozen = s.c.account(&digits).map(|d| d.data[8 + 32 + 4440 + 4] == 1).unwrap_or(false);
-    if !frozen {
-        let table = json("step0/digit_table.json");
-        let ids: Vec<u32> = table["digits"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
-        let dot = table["dot"].as_u64().unwrap() as u32;
-        if !s.exists(&digits) {
-            s.send(
-                "create_digits",
-                vec![Instruction {
-                    program_id: vlt,
-                    accounts: proven_vault::accounts::CreateDigits { admin: a, protocol, model, digits, system_program: system_program::ID }.to_account_metas(None),
-                    data: proven_vault::instruction::CreateDigits {}.data(),
-                }],
-                &[],
-            );
-        }
-        let edit = proven_vault::accounts::EditDigits { admin: a, protocol, digits }.to_account_metas(None);
-        for (i, chunk) in ids.chunks(200).enumerate() {
-            let data = proven_vault::instruction::WriteDigits { offset: (i * 200) as u16, tokens: chunk.to_vec(), dot_token: dot }.data();
-            s.send(&format!("write_digits {}/6", i + 1), vec![Instruction { program_id: vlt, accounts: edit.clone(), data }], &[]);
-        }
-        s.send("freeze_digits", vec![Instruction { program_id: vlt, accounts: edit, data: proven_vault::instruction::FreezeDigits {}.data() }], &[]);
-    }
-    s.note("digits", &digits);
-
     // --- test tokens + pools ---
     let fa = faucet.pubkey();
     let mut tokens = vec![];
@@ -459,68 +359,24 @@ fn main() {
             "pool": pool.to_string(), "price_decimals": price_decimals, "price_step": price_step,
         }));
     }
-    s.out.insert("tokens".into(), serde_json::Value::Array(tokens.clone()));
+    s.out.insert("tokens".into(), serde_json::Value::Array(tokens));
 
-    // --- flagship vault: tSOL, the template proved on the GPU box ---
-    let tsol = tokens[0]["mint"].as_str().unwrap().parse::<Pubkey>().unwrap();
-    let sol_feed = hex32(TOKENS[0].2);
-    let sol_price = state::pyth_feed_account(&sol_feed);
-    let vault = pda(&[b"vault", a.as_ref(), &FLAGSHIP_ID.to_le_bytes()], &vlt);
-    let share_mint = pda(&[b"shares", vault.as_ref()], &vlt);
-    let dead_shares = pda(&[b"dead", vault.as_ref()], &vlt);
-    let usdc_vault = pda(&[b"usdc", vault.as_ref()], &vlt);
-    let base_vault = pda(&[b"base", vault.as_ref()], &vlt);
-    let creator_fees = pda(&[b"creator_fees", vault.as_ref()], &vlt);
-    let protocol_fees = pda(&[b"protocol_fees", vault.as_ref()], &vlt);
-    let mint_auth = state::mint_auth_pda(&vault);
-    if !s.exists(&vault) {
+    // --- agent-vault config: AI agents trading their own funds on proven replies ---
+    let agent_config = state::agent_config_pda();
+    if !s.exists(&agent_config) {
         s.send(
-            "flagship init_vault (tSOL, 15-minute epochs, 1%/yr + 10% performance creator fees)",
+            "agent-vault init_config (0.001 SOL prover fee + 0.001 SOL protocol fee per decision)",
             vec![Instruction {
-                program_id: vlt,
-                accounts: proven_vault::accounts::InitVault {
-                    creator: a,
-                    protocol,
-                    vault,
-                    model,
-                    digits,
-                    usdc_mint,
-                    base_mint: tsol,
-                    mint_auth,
-                    share_mint,
-                    dead_auth: pda(&[b"dead_auth", vault.as_ref()], &vlt),
-                    dead_shares,
-                    usdc_vault,
-                    base_vault,
-                    creator_fees,
-                    treasury: treasury.pubkey(),
-                    protocol_fees,
-                    token_program: spl_token::ID,
-                    system_program: system_program::ID,
-                    rent: solana_sdk::sysvar::rent::ID,
-                }
-                .to_account_metas(None),
-                data: proven_vault::instruction::InitVault {
-                    vault_id: FLAGSHIP_ID,
-                    p: proven_vault::state::VaultParams {
-                        name: name32("Sworn Flagship: SOL"),
-                        pyth_feed_id: sol_feed,
-                        epoch_secs: 900,
-                        snapshot_window_secs: SNAPSHOT_WINDOW_SECS,
+                program_id: agt,
+                accounts: agent_vault::accounts::InitConfig { admin: a, config: agent_config, model, usdc_mint, system_program: system_program::ID }.to_account_metas(None),
+                data: agent_vault::instruction::InitConfig {
+                    p: agent_vault::ConfigParams {
+                        treasury: treasury.pubkey(),
+                        prover: prover.pubkey(),
+                        job_fee_lamports: 1_000_000,
+                        decision_fee_lamports: 1_000_000,
                         attest_secs: 600,
                         execute_secs: 600,
-                        timelock_secs: 1_800,
-                        max_price_age_secs: MAX_PRICE_AGE_SECS,
-                        max_move_bps: 2_000,
-                        max_slippage_bps: 100,
-                        max_conf_bps: 100,
-                        price_decimals: 2,
-                        price_step: 50,
-                        min_trade_micro: USDC,
-                        min_first_deposit: 10 * USDC,
-                        max_nav_micro: 0,
-                        creator_mgmt_bps: 100,
-                        creator_perf_bps: 1_000,
                     },
                 }
                 .data(),
@@ -528,110 +384,7 @@ fn main() {
             &[],
         );
     }
-    s.note("vault", &vault);
-    s.note("share_mint", &share_mint);
-
-    let template = state::template_pda(&vault, TEMPLATE_VERSION);
-    let v_now = state::vault(&s.c, &vault).expect("vault");
-    if v_now.template != template {
-        let prompts = json("step0/vault_prompts.json");
-        let table = json("step0/digit_table.json");
-        let u32s = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect::<Vec<u32>>();
-        let tpl: Vec<u32> = u32s(&prompts["template"]).into_iter().map(v2_slot).collect();
-        let answers: Vec<proven_vault::state::AnswerArg> = ["0", "20", "40", "60", "80", "100"]
-            .iter()
-            .map(|p| proven_vault::state::AnswerArg { tokens: u32s(&table["answers"][*p]), target_pct: p.parse().unwrap() })
-            .collect();
-        let edit = proven_vault::accounts::EditTemplate { creator: a, vault, template }.to_account_metas(None);
-        if !s.exists(&template) {
-            s.send(
-                "create_template v1",
-                vec![Instruction {
-                    program_id: vlt,
-                    accounts: proven_vault::accounts::CreateTemplate { creator: a, vault, template, system_program: system_program::ID }.to_account_metas(None),
-                    data: proven_vault::instruction::CreateTemplate { version: TEMPLATE_VERSION }.data(),
-                }],
-                &[],
-            );
-        }
-        let len = tpl.len() as u16;
-        for (i, chunk) in tpl.chunks(200).enumerate() {
-            let data = proven_vault::instruction::WriteTemplate { offset: (i * 200) as u16, tokens: chunk.to_vec(), len, max_reply: 4 }.data();
-            s.send(&format!("write_template ({} tokens)", tpl.len()), vec![Instruction { program_id: vlt, accounts: edit.clone(), data }], &[]);
-        }
-        s.send("set_answers 0/20/40/60/80/100", vec![Instruction { program_id: vlt, accounts: edit.clone(), data: proven_vault::instruction::SetAnswers { answers }.data() }], &[]);
-        s.send("freeze_template", vec![Instruction { program_id: vlt, accounts: edit, data: proven_vault::instruction::FreezeTemplate {}.data() }], &[]);
-    }
-    s.note("template", &template);
-
-    // --- agent-vault config: AI agents trading their own funds on proven replies ---
-    let agt = agent_vault::ID;
-    if s.c.account(&agt).map(|x| x.executable).unwrap_or(false) {
-        let agent_config = pda(&[b"agent_config"], &agt);
-        if !s.exists(&agent_config) {
-            s.send(
-                "agent-vault init_config (0.001 SOL prover fee + 0.001 SOL protocol fee per decision)",
-                vec![Instruction {
-                    program_id: agt,
-                    accounts: agent_vault::accounts::InitConfig { admin: a, config: agent_config, model, usdc_mint, system_program: system_program::ID }.to_account_metas(None),
-                    data: agent_vault::instruction::InitConfig {
-                        p: agent_vault::ConfigParams {
-                            treasury: treasury.pubkey(),
-                            prover: prover.pubkey(),
-                            job_fee_lamports: 1_000_000,
-                            decision_fee_lamports: 1_000_000,
-                            attest_secs: 600,
-                            execute_secs: 600,
-                        },
-                    }
-                    .data(),
-                }],
-                &[],
-            );
-        }
-        s.note("agent_vault", &agt);
-        s.note("agent_config", &agent_config);
-    }
-
-    // --- admin deposits 100 test USDC into the flagship ---
-    let user_usdc = ata(&a, &usdc_mint);
-    let user_shares = ata(&a, &share_mint);
-    if !s.exists(&user_shares) {
-        s.send(
-            "mint 1,000 test USDC to admin",
-            vec![
-                create_ata(&a, &a, &usdc_mint, &spl_token::ID),
-                create_ata(&a, &a, &share_mint, &spl_token::ID),
-                create_ata(&a, &a, &tsol, &spl_token::ID),
-                spl_token::instruction::mint_to(&spl_token::ID, &usdc_mint, &user_usdc, &fa, &[], 1_000 * USDC).unwrap(),
-            ],
-            &[&faucet],
-        );
-        s.send(
-            "deposit 100 test USDC",
-            vec![Instruction {
-                program_id: vlt,
-                accounts: proven_vault::accounts::Deposit {
-                    user: a,
-                    vault,
-                    dead_shares,
-                    price_update: sol_price,
-                    usdc_vault,
-                    base_vault,
-                    share_mint,
-                    mint_auth,
-                    creator_fees,
-                    protocol_fees,
-                    user_usdc,
-                    user_shares,
-                    token_program: spl_token::ID,
-                }
-                .to_account_metas(None),
-                data: proven_vault::instruction::Deposit { amount: 100 * USDC }.data(),
-            }],
-            &[],
-        );
-    }
+    s.note("agent_config", &agent_config);
 
     std::fs::create_dir_all(Path::new(&state_path).parent().unwrap()).ok();
     let sorted: BTreeMap<_, _> = s.out.into_iter().collect();

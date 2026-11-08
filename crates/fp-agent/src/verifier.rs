@@ -152,9 +152,8 @@ impl Verifier for CpVerify {
 
 pub struct VerifierAgent {
     pub key: Keypair,
-    /// The requester whose jobs this agent checks (a vault or an agent account).
-    pub vault: Pubkey,
-    pub kind: state::Requester,
+    /// The agent account whose jobs this verifier checks.
+    pub agent: Pubkey,
     pub verifier: Box<dyn Verifier>,
     pub store: Box<dyn ProofStore>,
     /// Open challenges against invalid attestations (costs the challenge bond).
@@ -163,8 +162,8 @@ pub struct VerifierAgent {
 }
 
 impl VerifierAgent {
-    pub fn new(key: Keypair, vault: Pubkey, verifier: Box<dyn Verifier>, store: Box<dyn ProofStore>, challenge: bool) -> Self {
-        Self { key, vault, kind: state::Requester::Vault, verifier, store, challenge, verdicts: HashMap::new() }
+    pub fn new(key: Keypair, agent: Pubkey, verifier: Box<dyn Verifier>, store: Box<dyn ProofStore>, challenge: bool) -> Self {
+        Self { key, agent, verifier, store, challenge, verdicts: HashMap::new() }
     }
 
     /// Verdict on a job's attestation: request hash, proof availability, proof hash, then the proof itself.
@@ -192,8 +191,8 @@ impl VerifierAgent {
     }
 
     pub fn tick(&mut self, c: &mut dyn Chain) -> Result<Option<Action>> {
-        let Some(idx) = state::current_job(c, &self.vault, self.kind)? else { return Ok(None) };
-        let job_key = state::job_pda(&self.vault, idx);
+        let Some(idx) = state::current_job(c, &self.agent)? else { return Ok(None) };
+        let job_key = state::job_pda(&self.agent, idx);
         let Ok(job) = state::job(c, &job_key) else { return Ok(None) };
         let now = c.now();
         let me = self.key.pubkey();

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run keeper, prover (mock proofs) and verifier (mock) for EVERY vault and agent on devnet, each under a
+# Run keeper, prover (mock proofs) and verifier (mock) for EVERY agent on devnet, each under a
 # supervisor loop that restarts it if it exits (crash, panic, lost RPC), logging to devnet/logs/.
 # Stop with: bash devnet/stop_agents.sh
 cd "$(dirname "$0")/.."
@@ -27,7 +27,7 @@ supervise() { # name, command...: run it forever, restarting after an exit
   ) &
   echo $! > "devnet/logs/$name.pid"
 }
-supervise keeper   $A keeper   --rpc "$RPC" --keypair keys/devnet-deployer.json --all --devnet-swap --interval 20
+supervise keeper   $A keeper   --rpc "$RPC" --keypair keys/devnet-deployer.json --all --interval 20
 supervise prover   $A prover   --rpc "$RPC" --keypair keys/devnet-prover.json   --all --store devnet/proofs $PROVER_MODE --interval 20
 supervise verifier $A verifier --rpc "$RPC" --keypair keys/devnet-verifier.json --all --store devnet/proofs $VERIFIER_MODE --challenge --interval 20
 # Real proofs go public as they're made: swornai.io/proofs/<sha256> (web/scripts/upload-proofs.mts).

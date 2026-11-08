@@ -27,5 +27,5 @@ export async function POST(req: Request) {
   if (special.test(system) || special.test(user)) return Response.json({ error: "text can't contain chat control tokens" }, { status: 400 });
   if (system.length + user.length > 20_000) return Response.json({ error: "text too long" }, { status: 400 });
   const ids = encode(HEAD(system) + user.trim() + TAIL);
-  return Response.json({ ids, count: ids.length, fits: ids.length <= 1020 });
+  return Response.json({ ids, count: ids.length, fits: ids.length <= 731 });
 }

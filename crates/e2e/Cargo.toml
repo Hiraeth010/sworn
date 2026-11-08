@@ -3,12 +3,11 @@ name = "fp-e2e"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "End-to-end tests: both programs + a mock Jupiter in LiteSVM"
+description = "End-to-end tests: proof-registry + agent-vault + a mock Jupiter in LiteSVM"
 
 # Programs are linked with no-entrypoint so their entrypoint/heap symbols stay out of the host binary.
 [dependencies]
 proof-registry = { path = "../../programs/proof-registry", features = ["no-entrypoint"] }
-proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
 agent-vault = { path = "../../programs/agent-vault", features = ["no-entrypoint"] }
 mock-jupiter = { path = "../../tests/mock-jupiter", features = ["no-entrypoint"] }
 fp-core = { path = "../fp-core" }

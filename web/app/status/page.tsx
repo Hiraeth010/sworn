@@ -5,7 +5,7 @@ import { getStatus, type Level } from "@/lib/status";
 
 export const metadata: Metadata = {
   title: "Status",
-  description: "Live health of Sworn on Solana devnet: price feeds, vault epochs and agent decisions, read from the chain.",
+  description: "Live health of Sworn on Solana devnet: price feeds and agent decisions, read from the chain.",
 };
 
 const label: Record<Level, string> = { ok: "Working", warn: "Slow", down: "Not working" };
@@ -62,8 +62,8 @@ export default function StatusPage() {
     <div className="mx-auto max-w-4xl px-4 pb-24 pt-14 sm:px-6 sm:pt-20">
       <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.04em] sm:text-[52px]">Status</h1>
       <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-muted">
-        Read straight from Solana devnet every 30 seconds: are the price feeds fresh, is every vault getting its epochs, and
-        are agent decisions finishing. If our keeper or prover stops, it shows here first.
+        Read straight from Solana devnet every 30 seconds: are the price feeds fresh, and are agent decisions
+        finishing. If our keeper or prover stops, it shows here first.
       </p>
       <div className="mt-10">
         <Suspense fallback={<div className="h-64" />}>

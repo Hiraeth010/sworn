@@ -1,4 +1,5 @@
-//! Agent vaults end to end: proof-registry + agent-vault + mock Jupiter in LiteSVM.
+//! Agents end to end in LiteSVM: proof-registry (jobs, attestations, disputes) + agent-vault
+//! (decisions, trades) + a mock Jupiter, and the fp-agent keeper/prover/verifier roles driving them.
 //!
 //! Build first (repo root, CARGO_TARGET_DIR unset): `anchor build` and
 //! `cargo build-sbf --manifest-path tests/mock-jupiter/Cargo.toml`. Run:
@@ -7,6 +8,8 @@
 use std::path::PathBuf;
 
 use agent_vault::{decision_state, kind, AnswerArg, ConfigParams, Decision, NO_ANSWER};
+use proof_registry::status;
+use sha2::{Digest, Sha256};
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use litesvm::LiteSVM;
 use solana_sdk::{
@@ -45,6 +48,9 @@ fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
 fn err(e: agent_vault::AgentError) -> u32 {
     e as u32 + 6000
 }
+fn reg_err(e: proof_registry::RegistryError) -> u32 {
+    e as u32 + 6000
+}
 
 struct H {
     svm: LiteSVM,
@@ -52,6 +58,11 @@ struct H {
     op: Keypair,
     prover: Keypair,
     keeper: Keypair,
+    /// A second bonded prover, not the one the config assigns.
+    other_prover: Keypair,
+    challenger: Keypair,
+    /// The registry's dispute committee (2 of 3).
+    members: [Keypair; 3],
     treasury: Pubkey,
     pool_auth: Keypair,
     model: Pubkey,
@@ -186,13 +197,31 @@ impl H {
         }
     }
 
+    /// Stage `prompt` (in chunks that fit a transaction) and request decision `i`: the job is posted.
+    /// Returns request_decision's compute units.
+    fn post(&mut self, i: u64, prompt: &[u32]) -> u64 {
+        let op = self.op.insecure_clone();
+        for (k, chunk) in prompt.chunks(200).enumerate() {
+            self.ok(vec![self.ix_write_prompt((k * 200) as u16, chunk.to_vec(), prompt.len() as u16)], &[&op]);
+        }
+        self.ok(vec![self.ix_request(i)], &[&op])
+    }
+    /// Stage a prompt and request decision `i` (300 tokens, different per decision).
+    fn request(&mut self, i: u64) {
+        let prompt: Vec<u32> = (0..300).map(|k| 10_000 + k + i as u32).collect();
+        self.post(i, &prompt);
+    }
+    fn prover_state(&self, authority: &Pubkey) -> proof_registry::Prover {
+        let a = self.svm.get_account(&pda(&[b"prover", authority.as_ref()], &REG)).unwrap();
+        proof_registry::Prover::try_deserialize(&mut a.data.as_slice()).unwrap()
+    }
+    fn lamports(&self, k: &Pubkey) -> u64 {
+        self.svm.get_balance(k).unwrap()
+    }
+
     /// Stage a prompt, request decision `i`, have the prover attest `reply` + EOT, pass the window, finalize.
     fn decide(&mut self, i: u64, reply: u32) {
-        let op = self.op.insecure_clone();
-        let prompt: Vec<u32> = (0..300).map(|k| 10_000 + k + i as u32).collect();
-        self.ok(vec![self.ix_write_prompt(0, prompt[..200].to_vec(), 300)], &[&op]);
-        self.ok(vec![self.ix_write_prompt(200, prompt[200..].to_vec(), 300)], &[&op]);
-        self.ok(vec![self.ix_request(i)], &[&op]);
+        self.request(i);
         let p = self.prover.insecure_clone();
         let attest = fp_agent::ix::attest(&p.pubkey(), &self.job_pda(i), &self.model, vec![reply, EOT], [7; 32], [b's'; 64]);
         self.ok(vec![attest], &[&p]);
@@ -237,6 +266,9 @@ fn setup() -> H {
         op: Keypair::new(),
         prover: Keypair::new(),
         keeper: Keypair::new(),
+        other_prover: Keypair::new(),
+        challenger: Keypair::new(),
+        members: [Keypair::new(), Keypair::new(), Keypair::new()],
         treasury: Pubkey::new_unique(),
         pool_auth: Keypair::new(),
         model: Pubkey::default(),
@@ -250,7 +282,7 @@ fn setup() -> H {
         pool_usdc: Pubkey::default(),
         pool_bonk: Pubkey::default(),
     };
-    for k in [&h.admin, &h.op, &h.prover, &h.keeper, &h.pool_auth] {
+    for k in [&h.admin, &h.op, &h.prover, &h.keeper, &h.pool_auth, &h.other_prover, &h.challenger, &h.members[0], &h.members[1], &h.members[2]] {
         h.svm.airdrop(&k.pubkey(), 100 * SOL).unwrap();
     }
     h.svm.set_account(h.treasury, Account { lamports: SOL, data: vec![], owner: system_program::ID, executable: false, rent_epoch: 0 }).unwrap();
@@ -265,6 +297,14 @@ fn setup() -> H {
                 p: proof_registry::ConfigParams { challenge_secs: 1_800, unbond_secs: 86_400, min_bond: SOL, challenge_bond: SOL / 2, slash_bps: 5_000, dispute_secs: 7_200 },
             }
             .data(),
+        }],
+        &[&a],
+    );
+    h.ok(
+        vec![Instruction {
+            program_id: REG,
+            accounts: proof_registry::accounts::AdminOnly { admin: a.pubkey(), config }.to_account_metas(None),
+            data: proof_registry::instruction::SetCommittee { members: h.members.iter().map(|k| k.pubkey()).collect(), threshold: 2 }.data(),
         }],
         &[&a],
     );
@@ -296,16 +336,18 @@ fn setup() -> H {
         }],
         &[&a],
     );
+    for p in [h.prover.insecure_clone(), h.other_prover.insecure_clone()] {
+        h.ok(
+            vec![Instruction {
+                program_id: REG,
+                accounts: proof_registry::accounts::RegisterProver { authority: p.pubkey(), config, prover: pda(&[b"prover", p.pubkey().as_ref()], &REG), system_program: system_program::ID }
+                    .to_account_metas(None),
+                data: proof_registry::instruction::RegisterProver { bond: 10 * SOL }.data(),
+            }],
+            &[&p],
+        );
+    }
     let p = h.prover.insecure_clone();
-    h.ok(
-        vec![Instruction {
-            program_id: REG,
-            accounts: proof_registry::accounts::RegisterProver { authority: p.pubkey(), config, prover: pda(&[b"prover", p.pubkey().as_ref()], &REG), system_program: system_program::ID }
-                .to_account_metas(None),
-            data: proof_registry::instruction::RegisterProver { bond: 10 * SOL }.data(),
-        }],
-        &[&p],
-    );
 
     h.usdc = create_mint(&mut h, 6);
     h.bonk = create_mint(&mut h, 5);
@@ -623,4 +665,283 @@ fn migrate_old_agent() {
     let prompt: Vec<u32> = (100..140).collect();
     h.ok(vec![h.ix_write_prompt(0, prompt.clone(), prompt.len() as u16)], &[&op]);
     h.ok(vec![h.ix_request(0)], &[&op]);
+}
+
+// ---------------- proof-registry: assignment, attestation guards, disputes ----------------
+
+fn attest_ix(h: &H, prover: &Pubkey, i: u64, reply: Vec<u32>) -> Instruction {
+    fp_agent::ix::attest(prover, &h.job_pda(i), &h.model, reply, [7; 32], [b's'; 64])
+}
+
+/// Only the assigned prover may attest, and the reply must end with an end token. A challenged
+/// attestation goes to the committee: non-members and double votes are refused and the decision
+/// can't execute or be closed meanwhile; 2 of 3 "invalid" votes reject it, the prover loses half
+/// its bond to the challenger and the operator gets the job fee back. The decision closes VOIDED.
+#[test]
+fn guards_and_dispute() {
+    use proof_registry::RegistryError::*;
+    let mut h = setup();
+    h.request(0);
+    let (p, other) = (h.prover.insecure_clone(), h.other_prover.insecure_clone());
+    h.fails(vec![attest_ix(&h, &other.pubkey(), 0, vec![BUY, EOT])], &[&other], reg_err(NotAssigned));
+    h.fails(vec![attest_ix(&h, &p.pubkey(), 0, vec![BUY])], &[&p], reg_err(BadReply));
+    h.ok(vec![attest_ix(&h, &p.pubkey(), 0, vec![BUY, EOT])], &[&p]);
+
+    let ch = h.challenger.insecure_clone();
+    let job = h.job_pda(0);
+    let ch0 = h.lamports(&ch.pubkey());
+    h.ok(vec![fp_agent::ix::challenge(&ch.pubkey(), &job)], &[&ch]);
+    assert_eq!(h.job(0).status, status::CHALLENGED);
+
+    let vote = |h: &H, m: &Keypair, valid: bool| fp_agent::ix::vote(&m.pubkey(), &job, &h.prover.pubkey(), &h.challenger.pubkey(), &h.op.pubkey(), valid);
+    let bond0 = h.prover_state(&p.pubkey()).bond;
+    let outsider = h.keeper.insecure_clone();
+    h.fails(vec![vote(&h, &outsider, false)], &[&outsider], reg_err(NotCommittee));
+    let (m0, m1) = (h.members[0].insecure_clone(), h.members[1].insecure_clone());
+    h.ok(vec![vote(&h, &m0, false)], &[&m0]);
+    h.fails(vec![vote(&h, &m0, false)], &[&m0], reg_err(AlreadyVoted));
+    assert_eq!(h.job(0).status, status::CHALLENGED, "one vote isn't enough");
+
+    // Under challenge the decision neither executes nor closes.
+    let (op, pa) = (h.op.insecure_clone(), h.pool_auth.insecure_clone());
+    let (uh, bh) = (h.usdc_hold, h.bonk_hold);
+    h.fails(vec![h.ix_execute(0, uh, bh, 250 * USDC, 1, 0, None)], &[&op, &pa], err(agent_vault::AgentError::NotFinal));
+    h.fails(vec![h.ix_close_decision(0)], &[&outsider], err(agent_vault::AgentError::NotClosable));
+
+    // The second "invalid" vote reaches the threshold.
+    let op0 = h.lamports(&op.pubkey());
+    let ch1 = h.lamports(&ch.pubkey());
+    h.ok(vec![vote(&h, &m1, false)], &[&m1]);
+    assert_eq!(h.job(0).status, status::REJECTED);
+    let ps = h.prover_state(&p.pubkey());
+    assert_eq!((ps.bond, ps.open_jobs), (bond0 / 2, 0), "prover slashed 50%, job released");
+    assert_eq!(h.lamports(&ch.pubkey()) - ch1, bond0 / 2 + SOL / 2, "challenger gets the slash plus their bond back");
+    assert!(h.lamports(&ch.pubkey()) > ch0, "challenging a bad proof pays");
+    assert_eq!(h.lamports(&op.pubkey()) - op0, FEE, "job fee refunded to the operator who paid it");
+
+    // A rejected proof is no decision: it closes VOIDED and the agent can ask again.
+    h.ok(vec![h.ix_close_decision(0)], &[&outsider]);
+    assert_eq!(h.decision(0).state, decision_state::VOIDED);
+    h.request(1);
+    assert_eq!(h.job(1).status, status::POSTED);
+}
+
+/// A challenge the committee never settles is voided after `dispute_secs` (by anyone): nobody is
+/// slashed, the challenger's bond and the job fee come back, the prover's job is released, and the
+/// decision closes VOIDED.
+#[test]
+fn dispute_timeout() {
+    let mut h = setup();
+    h.request(0);
+    let p = h.prover.insecure_clone();
+    h.ok(vec![attest_ix(&h, &p.pubkey(), 0, vec![BUY, EOT])], &[&p]);
+    let ch = h.challenger.insecure_clone();
+    let job = h.job_pda(0);
+    h.ok(vec![fp_agent::ix::challenge(&ch.pubkey(), &job)], &[&ch]);
+
+    let timeout = |h: &H| fp_agent::ix::timeout_challenge(&job, &h.prover.pubkey(), &h.challenger.pubkey(), &h.op.pubkey());
+    let outsider = h.keeper.insecure_clone();
+    h.fails(vec![timeout(&h)], &[&outsider], reg_err(proof_registry::RegistryError::TooEarly));
+
+    let t = h.now();
+    h.set_time(t + 7_200);
+    let (ch0, op0) = (h.lamports(&ch.pubkey()), h.lamports(&h.op.pubkey()));
+    let bond0 = h.prover_state(&p.pubkey()).bond;
+    h.ok(vec![timeout(&h)], &[&outsider]);
+    assert_eq!(h.job(0).status, status::VOIDED);
+    assert_eq!(h.lamports(&ch.pubkey()) - ch0, SOL / 2, "challenger bond back");
+    assert_eq!(h.lamports(&h.op.pubkey()) - op0, FEE, "fee back to the operator");
+    let ps = h.prover_state(&p.pubkey());
+    assert_eq!((ps.bond, ps.open_jobs), (bond0, 0), "no slash, job released");
+
+    h.ok(vec![h.ix_close_decision(0)], &[&outsider]);
+    assert_eq!(h.decision(0).state, decision_state::VOIDED);
+}
+
+/// With the config's prover set to "any" (fp-devnet open-proving), a new decision's job is open to
+/// every bonded prover.
+#[test]
+fn open_proving() {
+    let mut h = setup();
+    let a = h.admin.insecure_clone();
+    let ix = Instruction {
+        program_id: AGT,
+        accounts: agent_vault::accounts::AdminConfig { admin: a.pubkey(), config: h.config() }.to_account_metas(None),
+        data: agent_vault::instruction::UpdateConfig {
+            p: ConfigParams { treasury: h.treasury, prover: Pubkey::default(), job_fee_lamports: FEE, decision_fee_lamports: DECISION_FEE, attest_secs: 1_800, execute_secs: 600 },
+            new_admin: a.pubkey(),
+        }
+        .data(),
+    };
+    h.ok(vec![ix], &[&a]);
+    h.request(0);
+    assert_eq!(h.job(0).assigned_prover, Pubkey::default(), "any bonded prover");
+    let other = h.other_prover.insecure_clone();
+    h.ok(vec![attest_ix(&h, &other.pubkey(), 0, vec![BUY, EOT])], &[&other]);
+    assert_eq!(h.job(0).prover, other.pubkey());
+}
+
+/// The largest prompt request_decision can post with the current agent-vault build. One token more
+/// runs the program out of its 32 KB heap (the prompt is copied for the CPI into post_job and for
+/// the event), well short of the 1,020 the window allows with a 4-token reply. Raising this needs
+/// an agent-vault change; this test pins what works today. Attest on it (the 4,104-byte request
+/// file + sha256) fits in compute, and the stored request hash is exactly the file cp_verify must accept.
+const MAX_PROMPT: u32 = 731;
+
+#[test]
+fn largest_prompt() {
+    let mut h = setup();
+    let prompt: Vec<u32> = (3_000..3_000 + MAX_PROMPT).collect();
+    let cu_request = h.post(0, &prompt);
+    assert_eq!(h.job(0).prompt_len as u32, MAX_PROMPT);
+    let reply = vec![BUY, EOT];
+    let p = h.prover.insecure_clone();
+    let cu_attest = h.ok(vec![attest_ix(&h, &p.pubkey(), 0, reply.clone())], &[&p]);
+    let want: [u8; 32] = Sha256::digest(fp_core::request_bytes(&prompt, &reply, &[EOT]).unwrap()).into();
+    assert_eq!(h.job(0).request_hash, want);
+    println!("largest prompt: {} tokens, compute units: request_decision {cu_request}, attest {cu_attest}", prompt.len());
+}
+
+// ---------------- the fp-agent roles (keeper, prover, verifier) ----------------
+
+impl fp_agent::Chain for H {
+    fn account(&self, key: &Pubkey) -> Option<Account> {
+        self.svm.get_account(key)
+    }
+    fn now(&self) -> i64 {
+        H::now(self)
+    }
+    fn send(&mut self, ixs: Vec<Instruction>, signers: &[&Keypair]) -> fp_agent::Result<()> {
+        H::send(self, ixs, signers).map(|_| ()).map_err(|(code, logs)| format!("code {code}: {logs:?}"))
+    }
+}
+
+/// A cheating prover: an allowed reply, but a proof that isn't one.
+struct ForgingProver;
+impl fp_agent::prover::Prover for ForgingProver {
+    fn prove(&mut self, _: &[u32], end: &[u32], _: usize, _: &[Vec<u32>]) -> fp_agent::Result<(Vec<u32>, Vec<u8>)> {
+        Ok((vec![BUY, end[0]], b"trust me".to_vec()))
+    }
+}
+
+fn store_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("fp-agent-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// Honest prover, driven by fp-agent code: the prover answers the decision's job, the verifier
+/// finds nothing to challenge, the keeper finalizes after the window; the operator executes the
+/// proven BUY and the keeper returns the job's rent to the operator.
+#[test]
+fn agents_honest_decision() {
+    use fp_agent::{keeper::AgentKeeper, proof::LocalStore, prover::{MockProver, ProverAgent}, verifier::{MockVerifier, VerifierAgent}, Action};
+    let mut h = setup();
+    let dir = store_dir("honest");
+    let mut keeper = AgentKeeper { key: h.keeper.insecure_clone(), agent: h.agent, reclaim_from: 0 };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), agent: h.agent, prover: Box::new(MockProver::fixed(vec![BUY])), store: Box::new(LocalStore::new(&dir)) };
+    let mut verifier = VerifierAgent::new(h.members[0].insecure_clone(), h.agent, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
+
+    // No decision yet: nothing to do.
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![]);
+    assert_eq!(prover.tick(&mut h).unwrap(), None);
+    assert_eq!(verifier.tick(&mut h).unwrap(), None);
+
+    h.request(0);
+    assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(0)));
+    assert_eq!(prover.tick(&mut h).unwrap(), None, "already attested");
+    assert_eq!(verifier.tick(&mut h).unwrap(), None, "valid proof: no challenge");
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "still inside the challenge window");
+    let t = h.now();
+    h.set_time(t + 1_801);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Finalize(0)]);
+    assert_eq!(h.job(0).status, status::FINAL);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "the operator still has its execute window");
+
+    let (op, pa) = (h.op.insecure_clone(), h.pool_auth.insecure_clone());
+    let (uh, bh) = (h.usdc_hold, h.bonk_hold);
+    h.ok(vec![h.ix_execute(0, uh, bh, 250 * USDC, 1_000, 1_000, None)], &[&op, &pa]);
+    assert_eq!(h.decision(0).state, decision_state::EXECUTED);
+
+    let job_key = h.job_pda(0);
+    let rent = h.lamports(&job_key);
+    let op0 = h.lamports(&op.pubkey());
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::CloseJob(0)]);
+    assert!(h.svm.get_account(&job_key).map_or(true, |a| a.lamports == 0), "job closed");
+    assert_eq!(h.lamports(&op.pubkey()) - op0, rent, "the operator got the job's rent back");
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "nothing left to close");
+}
+
+/// Forged proof: the verifier challenges, two committee verifiers vote it down, and the keeper
+/// closes the decision VOIDED and returns the job's rent. Only the requester (the agent, through
+/// agent-vault) may close a registry job.
+#[test]
+fn agents_catch_forged_proof() {
+    use fp_agent::{keeper::AgentKeeper, proof::LocalStore, prover::ProverAgent, verifier::{MockVerifier, VerifierAgent}, Action};
+    let mut h = setup();
+    let dir = store_dir("forged");
+    let mut keeper = AgentKeeper { key: h.keeper.insecure_clone(), agent: h.agent, reclaim_from: 0 };
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), agent: h.agent, prover: Box::new(ForgingProver), store: Box::new(LocalStore::new(&dir)) };
+    let mut v0 = VerifierAgent::new(h.members[0].insecure_clone(), h.agent, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), true);
+    let mut v1 = VerifierAgent::new(h.members[1].insecure_clone(), h.agent, Box::new(MockVerifier), Box::new(LocalStore::new(&dir)), false);
+
+    h.request(0);
+    assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(0)));
+    assert_eq!(v1.tick(&mut h).unwrap(), None, "challenging is opt-in");
+    assert_eq!(v0.tick(&mut h).unwrap(), Some(Action::Challenge(0)));
+    assert_eq!(v0.tick(&mut h).unwrap(), Some(Action::Vote(0, false)));
+    assert_eq!(v0.tick(&mut h).unwrap(), None, "one vote each");
+    assert_eq!(v1.tick(&mut h).unwrap(), Some(Action::Vote(0, false)));
+    assert_eq!(h.job(0).status, status::REJECTED);
+
+    let k = h.keeper.insecure_clone();
+    let direct = Instruction {
+        program_id: REG,
+        accounts: proof_registry::accounts::CloseJob { requester: k.pubkey(), job: h.job_pda(0), rent_to: k.pubkey() }.to_account_metas(None),
+        data: proof_registry::instruction::CloseJob {}.data(),
+    };
+    h.fails(vec![direct], &[&k], reg_err(proof_registry::RegistryError::WrongRequester));
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::CloseDecision(0), Action::CloseJob(0)]);
+    assert_eq!(h.decision(0).state, decision_state::VOIDED);
+}
+
+/// The keeper's housekeeping: a job no prover answers expires (fee back to the operator) and its
+/// decision closes VOIDED; a proven SELL the operator never executes closes SKIPPED once the
+/// execute window passes. Each finished job's rent goes back to the operator.
+#[test]
+fn keeper_expires_and_skips() {
+    use fp_agent::{keeper::AgentKeeper, Action};
+    let mut h = setup();
+    let mut keeper = AgentKeeper { key: h.keeper.insecure_clone(), agent: h.agent, reclaim_from: 0 };
+    h.request(0);
+    let op0 = h.lamports(&h.op.pubkey());
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "inside the attest window");
+    let t = h.now();
+    h.set_time(t + 1_801);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::Expire(0)]);
+    assert_eq!(h.job(0).status, status::EXPIRED);
+    assert_eq!(h.lamports(&h.op.pubkey()) - op0, FEE, "fee back to the operator");
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::CloseDecision(0), Action::CloseJob(0)]);
+    assert_eq!(h.decision(0).state, decision_state::VOIDED);
+
+    h.decide(1, SELL);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![], "the operator still has its execute window");
+    let t = h.now();
+    h.set_time(t + 601);
+    assert_eq!(keeper.tick(&mut h).unwrap(), vec![Action::CloseDecision(1), Action::CloseJob(1)]);
+    assert_eq!(h.decision(1).state, decision_state::SKIPPED);
+}
+
+/// The mock prover in "pick" mode (devnet, no GPU) answers with one of the agent's own allowed answers.
+#[test]
+fn mock_prover_picks_an_allowed_answer() {
+    use fp_agent::{proof::LocalStore, prover::{MockProver, ProverAgent}, Action};
+    let mut h = setup();
+    let dir = store_dir("pick");
+    let mut prover = ProverAgent { authority: h.prover.insecure_clone(), agent: h.agent, prover: Box::new(MockProver::pick()), store: Box::new(LocalStore::new(&dir)) };
+    h.request(0);
+    assert_eq!(prover.tick(&mut h).unwrap(), Some(Action::Attest(0)));
+    let job = h.job(0);
+    let body = &job.reply()[..job.reply_len as usize - 1];
+    assert!([[BUY], [SELL], [HOLD]].iter().any(|a| a[..] == *body), "reply {body:?} is an allowed answer");
 }

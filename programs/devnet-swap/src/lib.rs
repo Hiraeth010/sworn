@@ -1,6 +1,7 @@
-//! DEVNET ONLY. A token/USDC pool that swaps at the live Pyth price minus a spread, so vaults can
-//! trade on devnet, where Jupiter doesn't exist. One pool per base token (PDA ["pool2", usdc, base]). proven-vault built with `--features devnet` calls
-//! this program in `execute` instead of Jupiter, with the same post-trade checks.
+//! DEVNET ONLY. A token/USDC pool that swaps at the live Pyth price minus a spread, so agents can
+//! trade on devnet, where Jupiter doesn't exist. One pool per base token (PDA ["pool2", usdc, base]).
+//! agent-vault built with `--features devnet` calls this program in `execute_decision` instead of
+//! Jupiter, with the same post-trade checks.
 //!
 //! `swap(amount_in, min_out)`: the direction follows the mint of `user_in`. USDC in buys the base
 //! token at price × (1 + spread); base in sells for USDC at price × (1 − spread). The owner refills it.
@@ -132,7 +133,7 @@ pub struct InitPool<'info> {
     pub rent: Sysvar<'info, Rent>,
 }
 
-/// Account order is the route the vault's keeper passes as remaining accounts.
+/// Account order is the route an agent's operator passes as remaining accounts.
 #[derive(Accounts)]
 pub struct Swap<'info> {
     pub user: Signer<'info>,

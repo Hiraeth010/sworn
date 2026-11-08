@@ -27,12 +27,12 @@ fn rejects_truncated_or_altered_output() {
     assert!(!accept_output(true, &no_pow, 23, 1024));
 }
 
-/// A real vault decision proved on the GPU box in Phase B (prompt 158 tokens, answer "40" + <|eot|>,
+/// A real trading decision proved on the GPU box in Phase B (prompt 158 tokens, answer "40" + <|eot|>,
 /// r=157 e=159), verified on the PC exactly as fp-agent runs cp_verify (stdout, y = 4 zero bytes).
-const VAULT_YES: &str = include_str!("fixtures/vault_yes.txt");
+const DECISION_YES: &str = include_str!("fixtures/decision_yes.txt");
 
 #[test]
-fn accepts_real_vault_proof() {
-    assert!(accept_output(true, VAULT_YES, 157, 159));
-    assert!(!accept_output(true, VAULT_YES, 157, 160));
+fn accepts_real_decision_proof() {
+    assert!(accept_output(true, DECISION_YES, 157, 159));
+    assert!(!accept_output(true, DECISION_YES, 157, 160));
 }

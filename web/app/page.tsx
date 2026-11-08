@@ -85,10 +85,6 @@ export default function Home() {
         <details className={styles.benchmarks}><summary>View all reported measurements <span aria-hidden="true">+</span></summary><div className={styles.tableWrap}><table><caption className="sr-only">Sworn team reported hardware measurements</caption><tbody>{measured.map(([label,value]) => <tr key={label}><th scope="row">{label}</th><td>{value}</td></tr>)}</tbody></table></div></details>
         <Link href="/verify" className={styles.textLink}>Download the sample and verification instructions <Arrow diagonal /></Link>
       </section>
-      <section id="vaults" className={styles.section} aria-labelledby="vaults-title">
-        <div className={styles.sectionHeader}><div><h2 id="vaults-title">No agent of your own?<br /><em>Try a vault.</em></h2></div><p>Vaults are the hands-off version: the program writes the prompt itself from on-chain prices and balances, the model decides, and the vault trades on the proven answer. Deposit into one, or set up your own.</p></div>
-        <div className={styles.heroActions} style={{ justifyContent: "flex-start" }}><Link href="/vaults" className={styles.secondaryButton}>Browse vaults <Arrow diagonal /></Link><Link href="/create" className={styles.textLink}>Create a vault <Arrow /></Link></div>
-      </section>
       <section className={`${styles.section} ${styles.finalCta}`} aria-labelledby="start-title"><h2 id="start-title">Bring your agent.<br /><em>Let anyone check it.</em></h2><p>Wire your agent’s decisions through Sworn and give every trade a proof behind it.</p><div className={styles.heroActions}><Link href="/agents/new" className={styles.primaryButton}>Read the agent guide <Arrow /></Link><Link href="/agents" className={styles.secondaryButton}>See live agents <Arrow diagonal /></Link></div><span className={styles.micro}>SOLANA DEVNET · TEST TOKENS · PROOF STATUS PER DECISION</span></section>
     </div>
   );

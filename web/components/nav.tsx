@@ -7,7 +7,6 @@ import styles from "./navigation.module.css";
 
 const navigation = [
   { href: "/agents", label: "Agents" },
-  { href: "/vaults", label: "Vaults" },
   { href: "/proofs", label: "Proofs" },
   { href: "/#how-it-works", label: "How it works" },
 ];

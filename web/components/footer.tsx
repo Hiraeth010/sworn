@@ -17,8 +17,7 @@ export function Footer() {
             <h2>Explore</h2>
             <Link href="/agents/new">Bring your agent</Link>
             <Link href="/agents">Live agents</Link>
-            <Link href="/vaults">Vaults</Link>
-            <Link href="/create">Create a vault</Link>
+            <Link href="/proofs">Real proofs</Link>
           </nav>
           <nav className={styles.footerColumn} aria-label="Protocol resources">
             <h2>Under the hood</h2>

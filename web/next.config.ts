@@ -4,12 +4,15 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   transpilePackages: ["@coral-xyz/anchor"],
-  // The Llama 4 tokenizer + digit table are read from disk by the template builder and by pages
-  // that show the exact prompt text.
+  // The Llama 4 tokenizer is read from disk by /api/tokenize and by pages that show the exact
+  // prompt text.
   outputFileTracingIncludes: {
     "/*": ["./data/**/*"],
-    "/vaults/*": ["./data/**/*"],
     "/api/*": ["./data/**/*"],
+  },
+  // Vaults were removed (agents only now): send old links to the agents.
+  async redirects() {
+    return ["/vault", "/vaults", "/vaults/:path*", "/create"].map((source) => ({ source, destination: "/agents", permanent: false }));
   },
   turbopack: {
     rules: {

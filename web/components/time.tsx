@@ -21,16 +21,3 @@ export function Ago({ ts }: { ts: number }) {
   return <span>{text}</span>;
 }
 
-/** Countdown to the next epoch boundary. */
-export function NextEpoch({ genesisTs, epochSecs }: { genesisTs: number; epochSecs: number }) {
-  const now = useNow(1000);
-  if (now === null || epochSecs === 0) return <span>--:--</span>;
-  const t = now / 1000;
-  const next = genesisTs + Math.ceil((t - genesisTs) / epochSecs) * epochSecs;
-  const left = Math.max(0, Math.round(next - t));
-  return (
-    <span className="tabular-nums">
-      {String(Math.floor(left / 60)).padStart(2, "0")}:{String(left % 60).padStart(2, "0")}
-    </span>
-  );
-}

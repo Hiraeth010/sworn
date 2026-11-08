@@ -2,7 +2,7 @@
 //!
 //! - Models: which committed models may be used (FlashProve commitment ID + pinned config files).
 //! - Provers: bonded GPU operators.
-//! - Jobs: a requester (e.g. a vault PDA) posts a prompt; a bonded prover attests a reply plus the
+//! - Jobs: a requester (e.g. an agent-vault agent PDA) posts a prompt; a bonded prover attests a reply plus the
 //!   hash and location of its FlashProve proof. The program computes the exact request-file hash
 //!   that `cp_verify` must accept, so challengers need nothing but chain data and the proof.
 //! - Disputes (MVP): anyone can challenge an attestation inside the window; an M-of-N committee
@@ -277,7 +277,7 @@ pub mod proof_registry {
 
     /// The committee didn't reach a verdict within `dispute_secs` of the challenge. Nobody is
     /// slashed: the challenger's bond and the fee are refunded, the prover's job is released, and
-    /// the job is VOIDED (a vault treats it as HOLD). Permissionless.
+    /// the job is VOIDED (agent-vault closes the decision as VOIDED). Permissionless.
     pub fn timeout_challenge(ctx: Context<TimeoutChallenge>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let ch = &mut ctx.accounts.challenge;

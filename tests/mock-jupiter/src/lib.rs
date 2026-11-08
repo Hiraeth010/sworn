@@ -1,8 +1,8 @@
-//! TEST ONLY. Deployed at Jupiter v6's program id inside LiteSVM so `proven_vault::execute` can be
-//! exercised end to end. `swap` moves `amount_in` from the vault to the pool and `amount_out` from
-//! the pool to the vault. `mode` lets tests play a malicious route:
+//! TEST ONLY. Deployed at Jupiter v6's program id inside LiteSVM so `agent_vault::execute_decision`
+//! can be exercised end to end. `swap` moves `amount_in` from the agent's hold to the pool and
+//! `amount_out` from the pool to the agent's hold. `mode` lets tests play a malicious route:
 //!   0 = honest swap
-//!   1 = swap, then hand ownership of the vault's input account to the pool authority
+//!   1 = swap, then hand ownership of the agent's input account to the pool authority
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, spl_token::instruction::AuthorityType, SetAuthority, Token, TokenAccount, Transfer};

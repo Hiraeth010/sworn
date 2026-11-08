@@ -4,16 +4,11 @@
   "agent_vault": "5hMc1QehTPwbBZ8MDnS8KMr62j7MQGSYjw16nFmmkZ5u",
   "config": "Fx6ecY3uALQPMKW1gMV5oEEq8dM7BFvmgKwvLq2douRi",
   "devnet_swap": "4Zzt3ekkjiy67ezc9hbbZH2U8iSN8cmb1dWVPemdNoDW",
-  "digits": "CjoG1hPkSEu3JNTYdKxR4MyFuchC9oeTCjqABiYq1Cw6",
   "faucet": "FkmGkZxYekqeBi6EaauFd8yf7AoTKSSVfKAgaesK2qQz",
   "model": "FU36g5HVDbKJkw8iVkqgFgFoJuqnhHshQfHXDeXD1L9Y",
   "proof_registry": "2K6xEPgBmr9BpRHv1LPLZszDupHnytNzWqB7QKUBeBR4",
-  "protocol": "5GBC3ih4ikv8hzQrskEkC2f6EBd8MJSab3jAUTSWsZ8t",
-  "proven_vault": "C6xWgqzw4K1UMXR5CfhPTDb29Jn1qE7xK3zjPWjT3YVR",
   "prover": "EjSmuHaDdnhkVfrEoW4wkkxmsKnUZ81xPNM72xisevzr",
   "prover_pda": "2TzqfL15ggv5pYKFMRtn1vmSHexmzXaRatKg6H99MiRA",
-  "share_mint": "3RGcuVPrHcHmuEFQia9e8KiDPEFXdUYHo31BEqVbRUZb",
-  "template": "CbKayaKvAw4gBJSGzC1gptnAcjRFwNRdoEeBZTJzyieL",
   "tokens": [
     {
       "decimals": 9,
@@ -68,6 +63,5 @@
   ],
   "treasury": "8uHq2VCNMDSGxc2Z3j9NFTvBE13YXFSCDgDQFF45HL5W",
   "usdc_mint": "HK3yzmeyuhiazoDSSbnTMVRjVracAbxc1pkMhFRTkMcb",
-  "vault": "DhgN4mA7VVfeiBy5GXyQCaQugavBo8FzGgSyDgyRa3nH",
   "verifier": "BXNVqf1kishpXSNPf2m3n3BvNTwr9p5SwqoVKnWoMXti"
 }

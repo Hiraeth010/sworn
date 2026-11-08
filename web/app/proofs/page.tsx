@@ -7,7 +7,7 @@ import { Ago } from "@/components/time";
 
 export const metadata: Metadata = {
   title: "Real proofs",
-  description: "Every Sworn decision proven by FlashProve: download the proof and check it yourself.",
+  description: "Every Sworn agent decision proven by FlashProve: download the proof and check it yourself.",
 };
 
 async function List() {
@@ -24,11 +24,11 @@ async function List() {
           <li key={p.account} className="grid gap-x-6 gap-y-2 border-b border-line py-5 sm:grid-cols-[1fr_auto] sm:items-center">
             <div className="min-w-0">
               <p className="text-[16px]">
-                <Link href={p.kind === "agent" ? `/agents/${p.owner}` : `/vaults/${p.owner}`} className="font-medium hover:text-red">
+                <Link href={`/agents/${p.owner}`} className="font-medium hover:text-red">
                   {p.ownerName}
                 </Link>{" "}
                 <span className="text-muted">
-                  · {p.kind === "agent" ? "decision" : "epoch"} {p.index} · <Ago ts={p.ts} />
+                  · decision {p.index} · <Ago ts={p.ts} />
                 </span>
               </p>
               <p className="mt-1 text-[14px] text-muted">
@@ -62,7 +62,7 @@ export default function ProofsPage() {
     <div className="mx-auto max-w-5xl px-4 pb-24 pt-14 sm:px-6 sm:pt-20">
       <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.04em] sm:text-[52px]">Real proofs</h1>
       <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-muted">
-        Every decision on Sworn that was proven with FlashProve on our GPUs. Each proof shows that Llama 4 Maverick, with its
+        Every agent decision on Sworn that was proven with FlashProve on our GPUs. Each proof shows that Llama 4 Maverick, with its
         published weights, gave exactly that reply to that prompt. Download any of them and check it with FlashProve&apos;s own
         checker; the check page has the commands. Nothing here is taken from Sworn&apos;s database: the list is read from Solana.
       </p>

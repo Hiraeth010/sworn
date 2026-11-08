@@ -3,7 +3,7 @@ name = "fp-agent"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Off-chain agent for proof-registry + proven-vault: keeper, prover and verifier roles"
+description = "Off-chain agent for proof-registry + agent-vault: keeper, prover and verifier roles"
 
 [features]
 default = []
@@ -20,7 +20,6 @@ required-features = ["rpc"]
 
 [dependencies]
 proof-registry = { path = "../../programs/proof-registry", features = ["no-entrypoint"] }
-proven-vault = { path = "../../programs/proven-vault", features = ["no-entrypoint"] }
 agent-vault = { path = "../../programs/agent-vault", features = ["no-entrypoint"] }
 fp-core = { path = "../fp-core" }
 anchor-lang = "0.31.1"

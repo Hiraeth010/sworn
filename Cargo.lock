@@ -1557,12 +1557,12 @@ dependencies = [
 name = "fp-agent"
 version = "0.1.0"
 dependencies = [
+ "agent-vault",
  "anchor-lang",
  "bytemuck",
  "devnet-swap",
  "fp-core",
  "proof-registry",
- "proven-vault",
  "serde_json",
  "sha2 0.10.9",
  "solana-client",
@@ -1588,7 +1588,6 @@ dependencies = [
  "litesvm",
  "mock-jupiter",
  "proof-registry",
- "proven-vault",
  "sha2 0.10.9",
  "solana-sdk",
  "spl-associated-token-account",
@@ -2938,17 +2937,6 @@ dependencies = [
  "anchor-lang",
  "bytemuck",
  "fp-core",
-]
-
-[[package]]
-name = "proven-vault"
-version = "0.1.0"
-dependencies = [
- "anchor-lang",
- "anchor-spl",
- "bytemuck",
- "fp-core",
- "proof-registry",
 ]
 
 [[package]]

@@ -105,7 +105,7 @@ export class Sworn {
 
   /**
    * Token ids of a Llama 4 chat prompt (system + user, then the assistant header), exactly what the
-   * model is proven on. Uses the Sworn tokenizer API. `fits` = within the 1,024-token window.
+   * model is proven on. Uses the Sworn tokenizer API. `fits` = at most 731 tokens, the longest prompt agent-vault can post.
    */
   tokenize(system: string, user: string): Promise<{ ids: number[]; count: number; fits: boolean }> {
     return this.api("/api/tokenize", { system, user });
@@ -138,7 +138,7 @@ export class Sworn {
     return acc ? decodeJob(k, acc.data) : null;
   }
 
-  /** Every model in the proof registry. Agents and vaults can pick any active one. */
+  /** Every model in the proof registry. An agent can pick any active one. */
   async listModels(): Promise<ModelInfo[]> {
     const disc = anchor.utils.bytes.bs58.encode(modelDiscriminator());
     const raw = await this.connection.getProgramAccounts(this.network.registryProgram, { filters: [{ memcmp: { offset: 0, bytes: disc } }] });
@@ -324,7 +324,7 @@ export class Sworn {
       ids = prompt.ids;
     } else {
       const t = await this.tokenize(prompt.system, prompt.user);
-      if (!t.fits) throw new SwornError(`prompt is ${t.count} tokens; the window is 1,024 including the reply`);
+      if (!t.fits) throw new SwornError(`prompt is ${t.count} tokens; agent-vault posts prompts of up to 731 tokens`);
       ids = t.ids;
     }
     const cfg = await this.agentConfig();

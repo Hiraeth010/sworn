@@ -75,7 +75,7 @@ export default function ProversPage() {
     <div className="mx-auto max-w-4xl px-4 pb-24 pt-14 sm:px-6 sm:pt-20">
       <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.04em] sm:text-[52px]">Run a prover</h1>
       <p className="mt-4 max-w-2xl text-[17px] leading-relaxed text-muted">
-        Proving on Sworn is open. Any operator who bonds SOL can answer vault epochs and agent decisions: run Llama 4 Maverick
+        Proving on Sworn is open. Any operator who bonds SOL can answer agent decisions: run Llama 4 Maverick
         with FlashProve, prove the reply, attest it on-chain, and collect the job&apos;s fee once the challenge window passes. A
         proof that fails a check costs you part of your bond.
       </p>
