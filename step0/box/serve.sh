@@ -2,6 +2,7 @@
 # Step 2 serving, on the GPU box, after phase_b.sh b1 (the published commitment) and intmodel:
 #   bash ~/fpv/box/serve.sh start    model service on GPU 0 (sworn_prover.py), then a warm-up job,
 #                                    then cp_prove as a spool service on GPU 1; ends with SERVE READY
+#   bash ~/fpv/box/serve.sh model    only start loading the model (after fit; can run while commit is still going)
 #   bash ~/fpv/box/serve.sh status   health, queue, last log lines
 #   bash ~/fpv/box/serve.sh stop     asks cp_prove to finish its batch and exit (it wipes its secrets), stops the model service
 # The PC reaches the model service with: ssh -N -L 8787:127.0.0.1:8787 ubuntu@IP
@@ -14,14 +15,18 @@ newest() { ls -d "$1".[0-9]* 2>/dev/null | sort -t. -k2 -n | tail -1; }
 log() { printf '\n== %s  [%s]\n' "$*" "$(date +%H:%M:%S)"; }
 die() { printf '\nSTOP: %s\n' "$*" >&2; exit 1; }
 
+MODEL_GPU=${MODEL_GPU:-0}   # model service GPU; cp_prove uses GPU 1
 FIT=$(newest "$M/fit") COMMIT=$(newest "$M/commitment")
-[ -n "$FIT" ] && [ -f "$COMMIT/ivk/leaf/0.bin" ] || die "no finished fit + commitment: run phase_b.sh b1 first"
-grep -q "$ID" "$COMMIT/cp_commit.log" || die "$COMMIT is not the published commitment"
-ISK=$COMMIT/isk IVK=$COMMIT/ivk
+[ -n "$FIT" ] && [ -f "$FIT/config/KL.bin" ] || die "no finished fit: run phase_b.sh b1 first"
 [ -x "$IM/.venv/bin/python" ] || die "run phase_b.sh intmodel first"
+need_commit() {
+  [ -f "$COMMIT/ivk/leaf/0.bin" ] || die "no finished commitment: run phase_b.sh b1 first"
+  grep -q "$ID" "$COMMIT/cp_commit.log" || die "$COMMIT is not the published commitment"
+  ISK=$COMMIT/isk IVK=$COMMIT/ivk
+}
+model_up() { [ -f "$D/prover.pid" ] && kill -0 "$(cat "$D/prover.pid")" 2>/dev/null; }
 
-case ${1:-} in
-start)
+start_model() {
   mkdir -p -m 700 "$D" "$D/tmp"
   if [ ! -d "$K" ]; then # same model folder as phase_b.sh gen
     mkdir -m 700 "$K"
@@ -36,9 +41,19 @@ json.dump({"weights": "blocks", "weight_settings": {"blocks": "gguf", "setup_fol
           open(f"{k}/integer_model.json", "x"), indent=1)
 EOF
   fi
-  log "model service on GPU 0 (loading the integer model takes ~20 min)"
-  CUDA_VISIBLE_DEVICES=0 nohup "$IM/.venv/bin/python" -I "$FPV/box/sworn_prover.py" "$K" "$S" "$D/jobs" --fp "$FP" >"$D/prover.log" 2>&1 &
+  if model_up; then echo "model service already running (pid $(cat "$D/prover.pid"))"; return; fi
+  log "model service on GPU $MODEL_GPU (loading the integer model takes ~20 min)"
+  CUDA_VISIBLE_DEVICES=$MODEL_GPU nohup "$IM/.venv/bin/python" -I "$FPV/box/sworn_prover.py" "$K" "$S" "$D/jobs" --fp "$FP" >"$D/prover.log" 2>&1 &
   echo $! >"$D/prover.pid"
+}
+
+case ${1:-} in
+model)   # start loading the model only (needs the fit, not the commitment; can run beside commit)
+  start_model
+  ;;
+start)
+  need_commit
+  start_model
   until curl -sf 127.0.0.1:8787/health | grep -q '"ready": true'; do
     kill -0 "$(cat "$D/prover.pid")" 2>/dev/null || die "model service exited: $(tail -5 "$D/prover.log")"
     sleep 30

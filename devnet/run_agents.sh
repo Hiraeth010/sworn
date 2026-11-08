@@ -7,6 +7,13 @@ A=D:/cargo-target/debug/fp-agent.exe
 # Private RPC (keys/devnet-rpc.url, gitignored) if present; the public one rate-limits.
 RPC=${SOLANA_RPC:-$(cat keys/devnet-rpc.url 2>/dev/null || echo https://api.devnet.solana.com)}
 PROVER_MODE=${PROVER_MODE:---mock-pick}   # or: --remote http://127.0.0.1:8787
+VERIFIER_MODE=${VERIFIER_MODE:---mock}
+# Real proofs: REAL=1 bash devnet/run_agents.sh (GPU box serving, tunnel open: docs/step2-gpu-prover.md)
+if [ "${REAL:-}" = 1 ]; then
+  S=step0/results/results/sample
+  PROVER_MODE="--remote http://127.0.0.1:8787"
+  VERIFIER_MODE="--cp-verify /home/dev/FlashProve/bin/cp_verify --config $S/config --ivk $S/ivk --wsl Ubuntu-24.04"
+fi
 supervise() { # name, command...: run it forever, restarting after an exit
   local name=$1; shift
   (
@@ -21,5 +28,5 @@ supervise() { # name, command...: run it forever, restarting after an exit
 }
 supervise keeper   $A keeper   --rpc "$RPC" --keypair keys/devnet-deployer.json --all --devnet-swap --interval 20
 supervise prover   $A prover   --rpc "$RPC" --keypair keys/devnet-prover.json   --all --store devnet/proofs $PROVER_MODE --interval 20
-supervise verifier $A verifier --rpc "$RPC" --keypair keys/devnet-verifier.json --all --store devnet/proofs --mock --challenge --interval 20
+supervise verifier $A verifier --rpc "$RPC" --keypair keys/devnet-verifier.json --all --store devnet/proofs $VERIFIER_MODE --challenge --interval 20
 echo "agents started (supervised): $(cat devnet/logs/{keeper,prover,verifier}.pid | tr '\n' ' ')"
