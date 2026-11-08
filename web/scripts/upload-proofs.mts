@@ -11,7 +11,7 @@ import { createReadStream, readFileSync, readdirSync, statSync, appendFileSync, 
 import { join } from "node:path";
 import { head, put } from "@vercel/blob";
 
-process.env.BLOB_STORE_ID ||= "store_sG3t9tfRHFkmS45i";
+process.env.BLOB_STORE_ID ||= "store_3PknySYWeMAAsOVA";
 const DIR = join(import.meta.dirname, "..", "..", "devnet", "proofs");
 const DONE = join(DIR, "uploaded.txt"); // one sha per line
 const MIN_REAL = 1_000_000; // real proofs are ~18.8 MB

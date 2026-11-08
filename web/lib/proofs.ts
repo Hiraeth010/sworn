@@ -2,7 +2,7 @@ import "server-only";
 
 // Real proofs are published to the site's Vercel Blob store by web/scripts/upload-proofs.mts,
 // content-addressed: proofs/<sha256>.proof. Served to people as https://swornai.io/proofs/<sha256>.
-export const PROOF_BLOB_BASE = "https://sg3t9tfrhfkms45i.public.blob.vercel-storage.com";
+export const PROOF_BLOB_BASE = "https://3pknysywemaasova.public.blob.vercel-storage.com";
 
 export const proofBlobUrl = (sha: string) => `${PROOF_BLOB_BASE}/proofs/${sha}.proof`;
 export const proofPath = (sha: string) => `/proofs/${sha}`;
