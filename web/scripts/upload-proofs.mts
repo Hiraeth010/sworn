@@ -5,13 +5,19 @@
 //   cd web; npx tsx scripts/upload-proofs.mts           upload what's new, then exit
 //   cd web; npx tsx scripts/upload-proofs.mts --watch   keep checking every 30 s (run_agents.sh REAL=1)
 //
-// Auth: the Vercel CLI login (OIDC, renewed automatically). Run from web/ so .vercel/project.json is found.
+// Auth: BLOB_READ_WRITE_TOKEN (env or web/.env.local) if set; otherwise the Vercel CLI login (OIDC,
+// renewed automatically; needs the store connected to the Development environment). Run from web/.
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync, readdirSync, statSync, appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { head, put } from "@vercel/blob";
 
 process.env.BLOB_STORE_ID ||= "store_3PknySYWeMAAsOVA";
+const ENV_LOCAL = join(import.meta.dirname, "..", ".env.local");
+const token =
+  process.env.BLOB_READ_WRITE_TOKEN ||
+  (existsSync(ENV_LOCAL) ? /^BLOB_READ_WRITE_TOKEN="?([^"\r\n]+)"?/m.exec(readFileSync(ENV_LOCAL, "utf8"))?.[1] : undefined);
+const auth = token ? { token } : {};
 const DIR = join(import.meta.dirname, "..", "..", "devnet", "proofs");
 const DONE = join(DIR, "uploaded.txt"); // one sha per line
 const MIN_REAL = 1_000_000; // real proofs are ~18.8 MB
@@ -36,9 +42,10 @@ async function pass() {
       continue;
     }
     const name = `proofs/${sha}.proof`;
-    const there = await head(name).catch(() => null);
+    const there = await head(name, auth).catch(() => null);
     if (!there) {
       const b = await put(name, createReadStream(path), {
+        ...auth,
         access: "public",
         addRandomSuffix: false,
         allowOverwrite: true,
